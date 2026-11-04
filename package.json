@@ -1,0 +1,12 @@
+{
+  "name": "@connectome/telegram-mcpl",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "bin": { "telegram-mcpl": "./dist/src/index.js" },
+  "scripts": { "build": "tsc", "typecheck": "tsc --noEmit", "test": "node --import tsx --test test/*.test.ts", "test:listed": "TELEGRAM_TEST_WAKE_MODE=listed node --import tsx --test test/*.test.ts", "start": "node dist/src/index.js" },
+  "dependencies": { "@animalabs/mcpl-core": "^0.3.0", "grammy": "^1.46.0" },
+  "devDependencies": { "@types/node": "^22.0.0", "tsx": "^4.20.0", "typescript": "^5.9.0" },
+  "engines": { "node": ">=22" }
+}

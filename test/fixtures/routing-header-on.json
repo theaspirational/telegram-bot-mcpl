@@ -1,0 +1,7 @@
+[
+  "[channelId=telegram:100:1000:11 topic=11 id=101] [Telegram source user=9 username=@example chat=private]\nhello",
+  "[channelId=telegram:100:1000:0 topic=0 id=102] [Telegram source user=9 username=@example chat=private]\nhello",
+  "[channelId=telegram:100:-1000:0 topic=0 id=103] [Telegram source user=9 username=@example chat=group]\nhello",
+  "[channelId=telegram:100:-1000:72 topic=72 id=104] [Telegram source user=9 username=@example chat=supergroup]\nhello",
+  "[channelId=telegram:100:-2000:0 topic=0 id=105] [Telegram source user=unknown chat=channel]\npost"
+]

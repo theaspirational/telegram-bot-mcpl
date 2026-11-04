@@ -1,0 +1,254 @@
+{
+  "source": "b805e82f5d325569428f0cd1113e65c494fe1283",
+  "incoming": [
+    {
+      "channelId": "telegram:100:-1000:11",
+      "messageId": "update:1:message:101",
+      "threadId": "11",
+      "author": {
+        "id": "20",
+        "name": "SECRET BOT NAME"
+      },
+      "timestamp": "2023-11-14T22:13:20.000Z",
+      "content": [
+        {
+          "type": "text",
+          "text": "@TestBot SECRET CONTENT"
+        }
+      ],
+      "metadata": {
+        "telegram": {
+          "botId": 100,
+          "chatId": -1000,
+          "topicId": 11,
+          "updateIds": [
+            1
+          ],
+          "messages": [
+            {
+              "message_id": 101,
+              "date": 1700000000,
+              "message_thread_id": 11,
+              "chat": {
+                "id": -1000,
+                "type": "supergroup",
+                "title": "Group"
+              },
+              "from": {
+                "id": 20,
+                "is_bot": true,
+                "first_name": "SECRET BOT NAME"
+              },
+              "text": "@TestBot SECRET CONTENT",
+              "entities": [
+                {
+                  "type": "mention",
+                  "offset": 0,
+                  "length": 8
+                }
+              ]
+            }
+          ],
+          "fromBot": true,
+          "senderBotId": 20,
+          "actorIsOwner": false
+        },
+        "channel_type": "supergroup"
+      },
+      "tags": [
+        "chat:addressed",
+        "chat:from-bot",
+        "chat:thread"
+      ]
+    },
+    {
+      "channelId": "telegram:100:-1000:11",
+      "messageId": "update:2:message:102",
+      "threadId": "11",
+      "author": {
+        "id": "20",
+        "name": "SECRET BOT NAME"
+      },
+      "timestamp": "2023-11-14T22:13:20.000Z",
+      "content": [
+        {
+          "type": "text",
+          "text": "In reply to this bot (message id unknown): type=message"
+        },
+        {
+          "type": "text",
+          "text": "reply"
+        }
+      ],
+      "metadata": {
+        "telegram": {
+          "botId": 100,
+          "chatId": -1000,
+          "topicId": 11,
+          "updateIds": [
+            2
+          ],
+          "messages": [
+            {
+              "message_id": 102,
+              "date": 1700000000,
+              "message_thread_id": 11,
+              "chat": {
+                "id": -1000,
+                "type": "supergroup",
+                "title": "Group"
+              },
+              "from": {
+                "id": 20,
+                "is_bot": true,
+                "first_name": "SECRET BOT NAME"
+              },
+              "text": "reply",
+              "reply_to_message": {
+                "date": 1700000000,
+                "from": {
+                  "id": 100,
+                  "is_bot": true
+                }
+              }
+            }
+          ],
+          "fromBot": true,
+          "senderBotId": 20,
+          "actorIsOwner": false
+        },
+        "channel_type": "supergroup",
+        "replyTo": {
+          "authorId": 100,
+          "excerpt": "",
+          "kind": "message",
+          "fromThisBot": true
+        }
+      },
+      "tags": [
+        "chat:addressed",
+        "chat:from-bot",
+        "chat:thread"
+      ]
+    },
+    {
+      "channelId": "telegram:100:-1000:11",
+      "messageId": "update:3:message:103",
+      "threadId": "11",
+      "author": {
+        "id": "20",
+        "name": "SECRET BOT NAME"
+      },
+      "timestamp": "2023-11-14T22:13:20.000Z",
+      "content": [
+        {
+          "type": "text",
+          "text": "/hello@TestBot"
+        }
+      ],
+      "metadata": {
+        "telegram": {
+          "botId": 100,
+          "chatId": -1000,
+          "topicId": 11,
+          "updateIds": [
+            3
+          ],
+          "messages": [
+            {
+              "message_id": 103,
+              "date": 1700000000,
+              "message_thread_id": 11,
+              "chat": {
+                "id": -1000,
+                "type": "supergroup",
+                "title": "Group"
+              },
+              "from": {
+                "id": 20,
+                "is_bot": true,
+                "first_name": "SECRET BOT NAME"
+              },
+              "text": "/hello@TestBot",
+              "entities": [
+                {
+                  "type": "bot_command",
+                  "offset": 0,
+                  "length": 14
+                }
+              ]
+            }
+          ],
+          "fromBot": true,
+          "senderBotId": 20,
+          "actorIsOwner": false
+        },
+        "channel_type": "supergroup"
+      },
+      "tags": [
+        "chat:addressed",
+        "chat:from-bot",
+        "chat:thread"
+      ]
+    },
+    {
+      "channelId": "telegram:100:-1000:11",
+      "messageId": "update:5:message:105",
+      "threadId": "11",
+      "author": {
+        "id": "77",
+        "name": "Telegram channel"
+      },
+      "timestamp": "2023-11-14T22:13:20.000Z",
+      "content": [
+        {
+          "type": "text",
+          "text": "unaddressed human"
+        }
+      ],
+      "metadata": {
+        "telegram": {
+          "botId": 100,
+          "chatId": -1000,
+          "topicId": 11,
+          "updateIds": [
+            5
+          ],
+          "messages": [
+            {
+              "message_id": 105,
+              "date": 1700000000,
+              "message_thread_id": 11,
+              "chat": {
+                "id": -1000,
+                "type": "supergroup",
+                "title": "Group"
+              },
+              "from": {
+                "id": 77,
+                "is_bot": false
+              },
+              "text": "unaddressed human"
+            }
+          ]
+        },
+        "channel_type": "supergroup"
+      },
+      "tags": [
+        "chat:addressed",
+        "chat:from-human",
+        "chat:thread"
+      ]
+    }
+  ],
+  "reasons": [
+    "bot submitted (not retried)",
+    "delivered",
+    "bot submitted (not retried)",
+    "delivered",
+    "bot submitted (not retried)",
+    "delivered",
+    "bot-drop:no-mention-or-reply",
+    "delivered"
+  ]
+}
