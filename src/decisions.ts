@@ -6,9 +6,22 @@ import type { Data, Store } from './state.js';
 
 export const DECISION_PREFIX = 'mcpl:decision:v1:';
 export const DECISION_LIMITS = { records: 256, bytes: 8 * 1024 * 1024, recordBytes: 256 * 1024, lifetime: 7 * 86400000, outbox: 1000, tombstones: 2000 };
-export const DECISION_FAILURE = 'Telegram decision update failed.';
 export const DECISION_CODES = ['render-unsupported', 'text-too-long', 'enrollment-skipped', 'edit-rejected', 'edit-rate-limited', 'edit-uncertain', 'policy-cancelled', 'pin-failed', 'restore-unavailable'] as const;
 export type DecisionCode = typeof DECISION_CODES[number];
+const DECISION_HINTS: Record<DecisionCode, string> = {
+  'render-unsupported': 'Use balanced formatting and put literal <...> in backticks; check callback buttons.',
+  'text-too-long': 'Shorten the message to leave room for the decision record.',
+  'enrollment-skipped': 'Decision storage capacity is unavailable; check enrollment before relying on recording.',
+  'edit-rejected': 'Telegram refused the edit; inspect the message before retrying.',
+  'edit-rate-limited': 'Telegram rate-limited the edit; no automatic retry was made.',
+  'edit-uncertain': 'The edit may have applied; inspect Telegram before retrying.',
+  'policy-cancelled': 'Decision grants or channel policy are unavailable or changed; check authorization.',
+  'pin-failed': 'The pin update failed; check pin permissions and the message.',
+  'restore-unavailable': 'The retained decision cannot be restored; inspect the message.',
+};
+export function decisionFailure(code: DecisionCode): string {
+  return `Telegram decision update failed (${code}). ${DECISION_HINTS[code]}`;
+}
 export interface DecisionRecord {
   channelId: string; messageId: number; botId: number; chatId: number; threadId: number;
   enrolled: boolean; agentEditPending?: true;
@@ -22,7 +35,7 @@ export interface DecisionAdmission { channelId: string; messageId: number; gener
 interface Tombstone { enabledAtSend: true; channelId: string; messageId: number; generation: string; hash: string; choiceHashes?: string[]; }
 export interface DecisionStatus { id: string; channelId: string; messageId: number; operationId: string; code: DecisionCode; afterUpdate?: number; nextAttempt: number; }
 export interface DecisionState { forwarding?: ForwardState; records: DecisionRecord[]; tombstones: Tombstone[]; outbox: DecisionStatus[]; }
-export class DecisionError extends Error { constructor(readonly code: DecisionCode) { super(DECISION_FAILURE); } }
+export class DecisionError extends Error { constructor(readonly code: DecisionCode) { super(decisionFailure(code)); } }
 const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 // Include the new metadata in the existing callback queue, conservatively counting
 // its JSON property wrapper too; the original Telegram update is not decision state.
@@ -61,9 +74,10 @@ export function decisionSource(content: MessageEdit, response?: unknown): Messag
 function htmlEscape(s: string): string { return s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'); }
 /** Conservative boundary recognizer, not a rich-block converter. Reject anything unprovable. */
 function safeBoundary(source: string, markdown: boolean): void {
-  if (/<!--[\s\S]*|<!|<\?|\r/.test(source)) throw new DecisionError('render-unsupported');
+  if (/\r/.test(source)) throw new DecisionError('render-unsupported');
   const stack: string[] = [];
   let rest = source;
+  let unmatchedTicks = false;
   // Fence bodies are opaque; closing fences must be standalone and at least as long.
   if (markdown) {
     let fence: string | undefined;
@@ -75,15 +89,54 @@ function safeBoundary(source: string, markdown: boolean): void {
       else lines.push(line);
     }
     if (fence) throw new DecisionError('render-unsupported');
-    rest = lines.join('\n');
+    // Only single-line code spans are opaque. Match equal-length runs within
+    // each line so ticks in different Markdown blocks cannot hide real markup.
+    // Escapes apply to openers, not inside code. First find candidate spans.
+    rest = lines.map(line => {
+      const runs = /`+/g;
+      let opener: RegExpExecArray | null;
+      while ((opener = runs.exec(line))) {
+        let slashes = 0;
+        for (let i = opener.index - 1; i >= 0 && line[i] === '\\'; i--) slashes++;
+        if (slashes % 2) {
+          if (opener[0].length === 1) continue;
+          // A backslash escapes only the first tick, not the remaining run.
+          opener[0] = opener[0].slice(1); opener.index++;
+        }
+        const afterOpener = runs.lastIndex;
+        let closer: RegExpExecArray | null;
+        do { closer = runs.exec(line); } while (closer && closer[0].length !== opener[0].length);
+        if (!closer) {
+          // Leave unmatched runs and their following text visible to all scans,
+          // but refuse the whole message even if tags/brackets/math balance.
+          unmatchedTicks = true; runs.lastIndex = afterOpener; continue;
+        }
+        line = line.slice(0, opener.index) + ' '.repeat(runs.lastIndex - opener.index) + line.slice(runs.lastIndex);
+      }
+      return line;
+    }).join('\n');
+    // A raw '<' outside spans makes inline opacity unprovable (e.g. HTML
+    // blocks do not recognize code spans). In that case keep the original
+    // unfenced text for ALL strict checks, exactly as before inline blanking.
+    if (rest.includes('<')) rest = lines.join('\n');
     // Unfinished inline constructs must not absorb a new block. This deliberately
     // declines ambiguous markdown rather than silently appending into code/math.
     const withoutEscapes = rest.replace(/\\./g, '');
-    for (const marker of ['`', '$']) if (withoutEscapes.split(marker).length % 2 === 0) throw new DecisionError('render-unsupported');
+    let math: string | undefined;
+    for (const marker of withoutEscapes.match(/\$+/g) ?? []) {
+      if (math === undefined) math = marker;
+      else if (math === marker) math = undefined;
+      else throw new DecisionError('render-unsupported');
+    }
+    if (math) throw new DecisionError('render-unsupported');
     let brackets = 0;
     for (const c of withoutEscapes) { if (c === '[') brackets++; if (c === ']') brackets--; if (brackets < 0) throw new DecisionError('render-unsupported'); }
     if (brackets) throw new DecisionError('render-unsupported');
   }
+  // Native rich Markdown is sent unchanged, with no local converter proving
+  // raw tags literal. Only blank inline spans when no raw '<' remains outside
+  // them; HTML format always keeps strict checks everywhere.
+  if (/<!--|<!|<\?/.test(rest)) throw new DecisionError('render-unsupported');
   const tags = /<\/?([a-z][a-z0-9-]*)(?:\s+[a-z0-9_-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s<>]+))?)*\s*\/?>/gi;
   let end = 0; let m: RegExpExecArray | null;
   while ((m = tags.exec(rest))) {
@@ -93,7 +146,7 @@ function safeBoundary(source: string, markdown: boolean): void {
     if (m[0].startsWith('</')) { if (stack.pop() !== name) throw new DecisionError('render-unsupported'); }
     else if (!m[0].endsWith('/>') && !['br', 'hr', 'img', 'input', 'tg-map'].includes(name)) stack.push(name);
   }
-  if (stack.length || rest.slice(end).includes('<') || /\\$/.test(source)) throw new DecisionError('render-unsupported');
+  if (unmatchedTicks || stack.length || rest.slice(end).includes('<') || /\\$/.test(source)) throw new DecisionError('render-unsupported');
 }
 export function renderDecision(source: MessageEdit, markup: InlineKeyboardMarkup, chosen?: string): MessageEdit {
   const result = structuredClone(source);
@@ -145,7 +198,7 @@ export function validateDecisions(s: DecisionState, data: Data, forwarding = fal
 }
 
 export class Decisions {
-  constructor(private store: Store, private now = Date.now, private admitted: (channelId: string) => boolean = () => true, private forwarding = false) {
+  constructor(private store: Store, private now = Date.now, private admitted: (channelId: string) => boolean = () => true, private forwarding = false, private logCode: (code: DecisionCode) => void = () => {}) {
     // Off must retain the baseline Store's treatment of unknown optional fields.
     // This component exists only when recording is enabled.
     const d = store.data;
@@ -266,6 +319,7 @@ export class Decisions {
   status(channelId: string, messageId: number, operationId: string, code: DecisionCode, afterUpdate?: number): void {
     const s = this.state; const id = `decision:${channelId}:${messageId}:${operationId}`;
     if (s.outbox.some(o => o.id === id)) return;
+    this.logCode(code);
     // Another failure from one message cannot consume a different enrolled
     // question's reserved slot, even if its own earlier diagnostic was rejected.
     const unfilled = s.records.filter(r => !(r.channelId === channelId && r.messageId === messageId) && !s.outbox.some(o => o.channelId === r.channelId && o.messageId === r.messageId)).length;

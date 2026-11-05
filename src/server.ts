@@ -9,7 +9,7 @@ import {
   type ChannelDescriptor, type ChannelsIncomingParams, type ContentBlock,
   type FeatureSetDeclaration, type FeatureSetsUpdateParams, type JsonRpcRequest,
 } from '@animalabs/mcpl-core';
-import { Decisions, DecisionError, DECISION_PREFIX, DECISION_FAILURE, decisionKeyboard, decisionSource, preflightDecision, renderDecision, type DecisionRecord, type DecisionCode, type DecisionAdmission } from './decisions.js';
+import { Decisions, DecisionError, DECISION_PREFIX, decisionFailure, decisionKeyboard, decisionSource, preflightDecision, renderDecision, type DecisionRecord, type DecisionCode, type DecisionAdmission } from './decisions.js';
 import type { InlineKeyboardMarkup } from 'grammy/types';
 import type { MessageEdit } from './message-edit.js';
 import { GrammyError } from 'grammy';
@@ -222,7 +222,7 @@ export class TelegramMcplServer {
     if (config.decisionRecording && config.decisionRecording !== 'off') {
       this.features = { ...this.features, 'telegram.decisions': { description: 'Opt-in shared button decisions with bounded persisted restoration and fixed failure diagnostics', uses: ['tools', 'channels.incoming'] } };
       this.manifest = { ...MANIFEST, featureSets: this.features };
-      this.decisions = new Decisions(store, managedNow, id => { const c = store.data.channels[id]; return !!c && this.chatAllowed(c.chatId, c.kind) && c.topicApproved !== false; },config.messageForwarding === true);
+      this.decisions = new Decisions(store, managedNow, id => { const c = store.data.channels[id]; return !!c && this.chatAllowed(c.chatId, c.kind) && c.topicApproved !== false; },config.messageForwarding === true, code => this.log(`decision: ${code}`));
       this.tools = TOOLS.map(t => ['send_message', 'reply_message', 'set_buttons'].includes(t.name) ? { ...t, inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties, record_decision: { type: 'boolean' } } } } : t.name === 'edit_message' ? { ...t, description: t.description + ' Decision recording enabled: content edits rebase management; omitted markup on a collapsed managed message restores its original keyboard.' } : t);
     }
     if (config.messageForwarding) {
@@ -1262,8 +1262,14 @@ export class TelegramMcplServer {
       this.decisions!.capacity(Buffer.byteLength(JSON.stringify({ source, markup })) + 16384);
       return { manage: true };
     } catch (e) {
-      if (flag === true) throw new Rejected('decision enrollment unavailable: grants, source, keyboard or capacity', -32602);
-      return { manage: false, code: 'enrollment-skipped' };
+      // Boundary/length/capacity errors already carry a specific safe code.
+      // decisionCheck failures are grant/policy failures, not capacity skips.
+      const code = e instanceof DecisionError ? e.code : e instanceof Rejected ? 'policy-cancelled' : 'enrollment-skipped';
+      if (flag === true) {
+        this.log(`decision: ${code}`);
+        throw new Rejected(`decision enrollment unavailable: ${decisionFailure(code)}`, -32602);
+      }
+      return { manage: false, code };
     }
   }
   private captureDecision(id: string, messageId: number, content: MessageEdit, markup: InlineKeyboardMarkup, manage: boolean, response: unknown, previous?: DecisionRecord): DecisionRecord | undefined {
@@ -1362,7 +1368,7 @@ export class TelegramMcplServer {
       try {
         const check = this.decisionCheck(status.channelId); check();
         const c = this.authorize(status.channelId, 'channels.incoming');
-        const incoming: ChannelIncomingMessage = { channelId:status.channelId, messageId:status.id, ...(c.threadId ? {threadId:String(c.threadId)} : {}), author:{id:'telegram-mcpl',name:'Telegram connector'}, timestamp:new Date(0).toISOString(), content:[{type:'text',text:DECISION_FAILURE}], metadata:{telegram:{botId:this.store.data.botId,chatId:c.chatId,topicId:c.threadId,messageId:status.messageId,operationId:status.operationId,code:status.code}}, tags:['telegram:decision-status'] };
+        const incoming: ChannelIncomingMessage = { channelId:status.channelId, messageId:status.id, ...(c.threadId ? {threadId:String(c.threadId)} : {}), author:{id:'telegram-mcpl',name:'Telegram connector'}, timestamp:new Date(0).toISOString(), content:[{type:'text',text:decisionFailure(status.code)}], metadata:{telegram:{botId:this.store.data.botId,chatId:c.chatId,topicId:c.threadId,messageId:status.messageId,operationId:status.operationId,code:status.code}}, tags:['telegram:decision-status'] };
         const result = object(await this.conn!.sendRequest('channels/incoming',{messages:[incoming]},10000));
         check();
         if (!Array.isArray(result.results) || !result.results.some(v => object(v).messageId === status.id && object(v).accepted === true)) throw new Error('status rejected');

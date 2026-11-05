@@ -582,18 +582,52 @@ previous process is known to have stopped.
 
 Local rendering failures, API rejection/rate limits, ambiguous network/server
 outcomes, mismatched returned bindings/keyboards, expiry and pin failure never
-replace or wrap the original callback. The separate durable status has fixed
-text **`Telegram decision update failed.`** and routing/operation IDs plus an
-enumerated code only; it never includes source/labels, callback data, API error
-text or credentials. The original callback precedes its diagnostic. Host delivery
-of each retries independently; Telegram UI operations are **not retried** and do
+replace or wrap the original callback. The separate durable status includes
+**`Telegram decision update failed (<code>).`** followed by a short fixed hint.
+The code is visible in the text even when a host drops metadata; routing/operation
+IDs and the same code remain in metadata. A text-free `decision: <code>` is also
+logged to stderr (including when status capacity or grants prevent delivery).
+Neither notices nor these logs include source/labels, callback data, API error
+text or credentials.
+
+- `render-unsupported`: unsupported keyboard or unsafe/unclosed formatting;
+  balance formatting and put literal `<...>` in Markdown backticks.
+- `text-too-long`: shorten the source to leave room for the appended record.
+- `enrollment-skipped`: bounded decision storage capacity is unavailable.
+- `policy-cancelled`: required decision grants or channel policy are unavailable
+  or changed (including at enrollment); check authorization.
+- `edit-rejected` / `edit-rate-limited`: Telegram refused/rate-limited the edit;
+  it was not automatically retried.
+- `edit-uncertain`: the edit may have applied; inspect Telegram before retrying.
+- `pin-failed`: check pin permissions and the message.
+- `restore-unavailable`: the retained source cannot be restored; inspect Telegram.
+
+Automatic enrollment preserves the specific boundary, length or capacity code
+rather than reporting every failure as `enrollment-skipped`. Explicit enrollment
+refusals also include the code and hint. The original callback precedes its
+diagnostic. Host delivery of each retries independently; Telegram UI operations are **not retried** and do
 not fall back to new messages or separate markup-only edits. A slow UI request
 cannot hold up ordinary callback delivery. Policy changes cancel queued work;
 already submitted writes cannot be recalled.
 
 Safe rendering is deliberately conservative: unsupported/unclosed source or an
-unprovable append boundary fails closed, without truncation. Plain text plus the
-record must fit 4096 characters; native rich source remains bounded at 32768,
+unprovable append boundary fails closed, without truncation. In native rich
+Markdown, closed fenced blocks are opaque (unchanged). Single-line code spans
+are blanked for boundary checks **only if the text outside those spans contains
+no `<` character at all** (after fenced blocks are blanked). If any `<` remains
+outside spans, all strict checks use the original text without inline blanking;
+closed fences remain opaque. This avoids hiding real elements in raw HTML blocks,
+where backticks need not mean code. A span requires an equal-length closing
+backtick run on the same line. Any unmatched run refuses the whole message;
+multi-line spans are conservatively refused. Thus `` `[[msg:<id>]]` `` and
+`` `<word>` `` enroll when there is no `<` elsewhere outside code; plain
+`<word>` (also `<щось>`) is refused with `render-unsupported`.
+This is a conservative connector rule, not a claim that Telegram renders raw
+Markdown tags as HTML: `send` passes `rich_message.markdown` unchanged to native
+`sendRichMessage`, and there is no local Markdown converter proving them literal.
+HTML-format messages retain strict checks everywhere, including inside HTML code
+elements. Open code/fences, math delimiters and link brackets cannot absorb the suffix.
+Plain text plus the record must fit 4096 characters; native rich source remains bounded at 32768,
 not flattened to plain text. Formatted plain edits require a confirmed canonical
 text/entity snapshot. Embedded rich media remains rich source and is never
 re-uploaded by an automatic edit. **Standalone captions are not enrolled; there

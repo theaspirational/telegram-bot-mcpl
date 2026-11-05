@@ -1,3 +1,4 @@
+import { rawHtmlBoundarySources } from './decision-boundary-fixtures.js';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { appendFileSync, chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -4952,7 +4953,8 @@ for (const failure of [400,403,429,500,'network','timeout','binding','false','ke
     await h.server.receive([decisionClick(messageId,'a')]); await waitChoice(h);
     await until(()=>h.incoming.some(m=>m.tags.includes('telegram:decision-status')),'fixed failure diagnostic');
     const diagnostic=h.incoming.find(m=>m.tags.includes('telegram:decision-status'))!;
-    assert.deepEqual(diagnostic.content,[{type:'text',text:'Telegram decision update failed.'}]);
+    assert.ok(diagnostic.content[0].text.startsWith(`Telegram decision update failed (${diagnostic.metadata.telegram.code}). `));
+    assert.ok(h.logs.includes(`decision: ${diagnostic.metadata.telegram.code}`));
     assert.ok(h.incoming.findIndex(m=>m.messageId==='callback:decision-50')<h.incoming.indexOf(diagnostic));
     assert.ok(!JSON.stringify([diagnostic,h.logs]).includes('PRIVATE_LABEL'));
     assert.equal(decisionEdits(h).length,1); assert.equal(h.calls.filter(c=>c.method==='sendRichMessage').length,1);
@@ -6894,7 +6896,7 @@ test('decision regression: all preserves real enrollment failures and explicit/m
       assert.equal(h.store.data.decisions!.records.find(r=>r.messageId===id)!.enrolled,mode==='all');
       const bad = await decisionSend(h,{text:'unclosed `',record_decision:undefined});
       assert.equal(h.store.data.decisions!.records.find(r=>r.messageId===bad)!.enrolled,false);
-      assert.equal(h.store.data.decisions!.outbox.some(o=>o.messageId===bad && o.code==='enrollment-skipped'),mode==='all');
+      assert.equal(h.store.data.decisions!.outbox.some(o=>o.messageId===bad && o.code==='render-unsupported'),mode==='all');
       await assert.rejects(decisionSend(h,{text:'unclosed `'}),/enrollment unavailable/);
       await assert.rejects(decisionSend(h,{buttons:undefined}),/enrollment unavailable/);
       const explicit = await decisionSend(h);
@@ -6925,5 +6927,123 @@ test('decision regression: all press, unpin and ordinary agent reply have no fai
     await h.host.sendRequest('tools/call',{name:'set_buttons',arguments:{channelId:DECISION_CHANNEL,messageId:id,buttons:[]}});
     assert.equal(h.store.data.decisions!.records.find(r=>r.messageId===id)!.enrolled,false);
     assert.deepEqual(h.store.data.decisions!.outbox,[]);
+  } finally { await h.close(); }
+});
+
+for (const botWake of ['any','listed'] as const) test(`decision boundary: all-mode production code enrolls and choice preserves rich source (${botWake})`, async () => {
+  const h = await harness({config:{decisionRecording:'all',botWake}});
+  try {
+    await h.learn();
+    const sources = [`${'Context and proposed action. '.repeat(23)}Reference: \`[[msg:<id>]]\`.`, 'Use `<щось>` / `<id>` here.', 'Use `<word>` here.'];
+    for (const [i,text] of sources.entries()) {
+      const messageId = await decisionSend(h,{text,record_decision:undefined});
+      assert.equal(h.store.data.decisions!.records.find(r=>r.messageId===messageId)!.enrolled,true);
+      await h.server.receive([decisionClick(messageId,'a',800+i)]); await waitChoice(h,800+i);
+      await until(()=>decisionEdits(h).length===i+1,'production choice rendered');
+      assert.equal((decisionEdits(h)[i].args.rich_message as any).markdown,`${text}\n\n<pre>____\noptions: [A], [B]\nchosen: [A]</pre>`);
+    }
+    assert.deepEqual(h.store.data.decisions!.outbox,[]);
+  } finally { await h.close(); }
+});
+
+test('decision enrollment diagnostics: preserve render, length, capacity and policy codes in text and logs', async () => {
+  const {DecisionError} = await import('../src/decisions.js');
+  for (const code of ['render-unsupported','text-too-long','enrollment-skipped','policy-cancelled'] as const) {
+    const h = await harness({config:{decisionRecording:'all'}});
+    try {
+      await h.learn();
+      const manager = (h.server as any).decisions;
+      if (code==='enrollment-skipped') manager.capacity=()=>{throw new DecisionError(code);};
+      if (code==='policy-cancelled') await h.host.sendRequest('featureSets/update',{effectiveCapabilities:GRANT,enabled:['telegram.messaging']});
+      const text = code==='render-unsupported' ? 'Use <word> here.' : code==='text-too-long' ? 'x'.repeat(32768) : 'Private candidate question';
+      await assert.rejects(decisionSend(h,{text}),new RegExp(`enrollment unavailable.*${code}`));
+      const messageId = await decisionSend(h,{text,record_decision:undefined});
+      assert.equal(h.store.data.decisions!.records.find(r=>r.messageId===messageId)?.enrolled ?? false,false);
+      assert.equal(h.store.data.decisions!.outbox.find(o=>o.messageId===messageId)!.code,code);
+      if (code==='policy-cancelled') await h.host.sendRequest('featureSets/update',{effectiveCapabilities:GRANT});
+      await (h.server as any).decisionStatuses();
+      const notice = h.incoming.find(m=>m.tags.includes('telegram:decision-status'))!;
+      assert.ok(notice,code);
+      assert.ok(notice.content[0].text.startsWith(`Telegram decision update failed (${code}). `));
+      assert.ok(notice.content[0].text.length<230);
+      assert.equal(notice.metadata.telegram.code,code);
+      assert.ok(h.logs.includes(`decision: ${code}`));
+      assert.ok(!JSON.stringify([notice,h.logs]).includes(text));
+    } finally { await h.close(); }
+  }
+});
+
+test('decision notice: every code is visible with a fixed hint, even without host metadata', async () => {
+  const {DECISION_CODES} = await import('../src/decisions.js');
+  const h = await harness({config:{decisionRecording:'all'}});
+  try {
+    await h.learn();
+    const messageId = await decisionSend(h,{record_decision:undefined});
+    for (const code of DECISION_CODES) (h.server as any).decisions.status(DECISION_CHANNEL,messageId,`probe:${code}`,code);
+    await (h.server as any).decisionStatuses();
+    const notices = h.incoming.filter(m=>m.tags.includes('telegram:decision-status'));
+    assert.equal(notices.length,DECISION_CODES.length);
+    for (const code of DECISION_CODES) {
+      const notice = notices.find(m=>m.metadata.telegram.code===code)!;
+      assert.ok(notice.content[0].text.startsWith(`Telegram decision update failed (${code}). `));
+      assert.ok(h.logs.includes(`decision: ${code}`));
+    }
+  } finally { await h.close(); }
+});
+
+test('decision no-button parity: all-mode passes identical rich message bytes without notices', async () => {
+  const outputs: string[] = [];
+  for (const decisionRecording of ['off','all'] as const) {
+    const h = await harness({config:{decisionRecording}});
+    try {
+      await h.learn();
+      for (const text of ['Use <word> here.','Use `[[msg:<id>]]` here.','unclosed `']) {
+        await h.host.sendRequest('tools/call',{name:'send_message',arguments:{channelId:DECISION_CHANNEL,text}});
+      }
+      outputs.push(JSON.stringify(h.calls.filter(c=>c.method==='sendRichMessage')));
+      assert.deepEqual(h.store.data.decisions?.records ?? [],[]);
+      assert.deepEqual(h.store.data.decisions?.outbox ?? [],[]);
+      assert.ok(!h.incoming.some(m=>m.tags.includes('telegram:decision-status')));
+    } finally { await h.close(); }
+  }
+  assert.equal(outputs[0],outputs[1]);
+});
+
+
+for (const botWake of ['any','listed'] as const) test(`decision boundary: cross-line backticks refuse enrollment and never edit (${botWake})`, async () => {
+  const h = await harness({config:{decisionRecording:'all',botWake}});
+  try {
+    await h.learn();
+    const sources = ['`start\n\n<pre>\n`end','`start\n\n<word>\n\n`end','Use `one\ntwo` here.'];
+    for (const [i,text] of sources.entries()) {
+      const sends = h.calls.filter(c=>c.method==='sendRichMessage').length;
+      await assert.rejects(decisionSend(h,{text}),/enrollment unavailable.*render-unsupported/);
+      assert.equal(h.calls.filter(c=>c.method==='sendRichMessage').length,sends);
+      const messageId = await decisionSend(h,{text,record_decision:undefined});
+      assert.equal(h.store.data.decisions!.records.find(r=>r.messageId===messageId)?.enrolled ?? false,false);
+      assert.equal(h.store.data.decisions!.outbox.find(o=>o.messageId===messageId)!.code,'render-unsupported');
+      await h.server.receive([decisionClick(messageId,'a',900+i)]); await waitChoice(h,900+i);
+      await (h.server as any).serial(DECISION_CHANNEL,async()=>{});
+      assert.equal(decisionEdits(h).length,0);
+    }
+  } finally { await h.close(); }
+});
+
+
+for (const botWake of ['any','listed'] as const) test(`decision boundary: raw HTML refuses enrollment and never edits (${botWake})`, async t => {
+  const h = await harness({config:{decisionRecording:'all',botWake}});
+  try {
+    await h.learn();
+    for (const [i,text] of rawHtmlBoundarySources.entries()) await t.test(`refused raw HTML fixture ${i+1}`, async () => {
+      const sends = h.calls.filter(c=>c.method==='sendRichMessage').length;
+      await assert.rejects(decisionSend(h,{text}),/enrollment unavailable.*render-unsupported/);
+      assert.equal(h.calls.filter(c=>c.method==='sendRichMessage').length,sends);
+      const messageId = await decisionSend(h,{text,record_decision:undefined});
+      assert.equal(h.store.data.decisions!.records.find(r=>r.messageId===messageId)?.enrolled ?? false,false);
+      assert.equal(h.store.data.decisions!.outbox.find(o=>o.messageId===messageId)!.code,'render-unsupported');
+      await h.server.receive([decisionClick(messageId,'a',1000+i)]); await waitChoice(h,1000+i);
+      await (h.server as any).serial(DECISION_CHANNEL,async()=>{});
+      assert.equal(decisionEdits(h).length,0);
+    });
   } finally { await h.close(); }
 });

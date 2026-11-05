@@ -1,3 +1,4 @@
+import { rawHtmlBoundarySources } from './decision-boundary-fixtures.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
@@ -238,4 +239,47 @@ test('decision bound: records plus fat tombstones terminate and keep enrolled qu
   assert.ok(s.tombstones.length>0 && s.tombstones.length<2000);assert.ok(!s.tombstones.includes(oldest));
   assert.ok(Buffer.byteLength(JSON.stringify(s))+d.records.length*2048<=DECISION_LIMITS.bytes);validateDecisions(s,h.store.data);
  }finally{h.close();}
+});
+
+test('decision boundary: production inline code is opaque, including equal-length backtick runs',async t=>{
+ const {preflightDecision,renderDecision}=await load();
+ const production=`${'Context and proposed action. '.repeat(23)}Reference: \`[[msg:<id>]]\`.`;
+ for(const [i,markdown] of [production,'Use `<щось>` / `<id>` here.','Use `<word>` here.','Use ``one ` <word> [ $ <!-- literal`` here.','Use \\``<id>` here.','Escaped \\` literal.','$x$ and $$y$$','```\n<id> [ $\n```','~~~\n<id>\n~~~'].entries()) await t.test(`opaque fixture ${i+1}`,()=>{
+  assert.doesNotThrow(()=>preflightDecision({rich_message:{markdown}},rows),markdown);
+  assert.equal((renderDecision({rich_message:{markdown}},rows,'a').rich_message as any).markdown,`${markdown}\n\n<pre>____\noptions: [A], [B]\nchosen: [A]</pre>`);
+ });
+});
+
+test('decision boundary: conservative non-code HTML and unfinished constructs still fail closed',async()=>{
+ const {preflightDecision,DecisionError}=await load();
+ for(const markdown of ['Use <word> here.','Use <щось> here.','prefix ``open','prefix ``open`','prefix `open``','prefix `open','```\n<id>','~~~\n<id>','[open','text $open','text $$open','text $open$$','prefix \\``open','text\\']){
+  assert.throws(()=>preflightDecision({rich_message:{markdown}},rows),(e:unknown)=>e instanceof DecisionError && e.code==='render-unsupported',markdown);
+ }
+ for(const html of ['<b>open','<pre>open','<code><id></code>'])assert.throws(()=>preflightDecision({rich_message:{html}},rows));
+});
+
+
+test('decision boundary: cross-line backticks never hide boundary syntax',async t=>{
+ const {preflightDecision,DecisionError}=await load();
+ const sources = [
+  '`start\n\n<pre>\n`end',
+  '`start\n\n<word>\n\n`end',
+  'Use `one\ntwo <id>` here.',
+  'Use `one\ntwo` here.',
+  '`start\n<pre>\n`end',
+  '``start\n<word>\n``end',
+ ];
+ for(const [i,markdown] of sources.entries()) await t.test(`refused cross-line fixture ${i+1}`,()=>{
+  assert.throws(()=>preflightDecision({rich_message:{markdown}},rows),(e:unknown)=>e instanceof DecisionError && e.code==='render-unsupported',markdown);
+ });
+});
+
+
+test('decision boundary: raw HTML disables inline opacity for all strict checks',async t=>{
+ const {preflightDecision,DecisionError}=await load();
+ for(const [i,markdown] of [...rawHtmlBoundarySources,'<hr> `[`','<hr> `$`','<hr> `<!--`','Use `<word>` then <','< then `<word>`','Use `<word>` then \n<','Use `<word>` then \\<'].entries()) await t.test(`refused raw HTML fixture ${i+1}`,()=>{
+  assert.throws(()=>preflightDecision({rich_message:{markdown}},rows),(e:unknown)=>e instanceof DecisionError && e.code==='render-unsupported',markdown);
+ });
+ for(const markdown of ['<b>balanced</b> `plain`','<hr>\n```\n<pre> [ $\n```','```\n<hr>\n```\nUse `<word>` here.']) assert.doesNotThrow(()=>preflightDecision({rich_message:{markdown}},rows),markdown);
+ for(const html of ['`<word>`','<hr> `<pre>`']) assert.throws(()=>preflightDecision({rich_message:{html}},rows));
 });
