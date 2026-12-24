@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { open, link, lstat, readdir, unlink, type FileHandle } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { descriptorPath, DESCRIPTOR_PATHS } from './descriptor-path.js';
 
 /** Failure with a fixed, safe message: never carries paths, errno text or file contents. */
 export class MediaStoreError extends Error {
@@ -49,7 +50,7 @@ export function safeClaimedMime(value: unknown): string {
 /**
  * Private, content-addressed storage for non-image attachments. Files are written exclusively and published
  * with link(2), which cannot replace an existing name. Nothing here opens, parses or executes content.
- * Linux only: the verified directory descriptor is used through /proc/self/fd so that a swapped or
+ * Linux and macOS: the verified directory descriptor names the directory (descriptor-path.ts), so a swapped or
  * symlinked directory cannot redirect later operations.
  */
 export class MediaStore {
@@ -66,7 +67,7 @@ export class MediaStore {
   }
 
   private async openDirectory(): Promise<FileHandle> {
-    if (process.platform !== 'linux') throw new MediaStoreError('private media storage requires Linux');
+    if (!DESCRIPTOR_PATHS) throw new MediaStoreError('private media storage requires Linux or macOS');
     let link_: Awaited<ReturnType<typeof lstat>>;
     try { link_ = await lstat(this.directory); } catch { throw new MediaStoreError('media directory is unavailable'); }
     if (!link_.isDirectory()) throw new MediaStoreError('media directory must be a real directory, not a link');
@@ -90,7 +91,7 @@ export class MediaStore {
     const saved = (reused: boolean): SavedMedia => ({ path: join(this.directory, name), name, bytes: bytes.length, sha256, sniffedType: type.label, claimedMimeType: safeClaimedMime(claimedMime), reused });
     const directory = await this.openDirectory();
     try {
-      const base = `/proc/self/fd/${directory.fd}`;
+      const base = await descriptorPath(directory);
       const existing = await this.verifyExisting(`${base}/${name}`, sha256, bytes.length);
       if (existing) return saved(true);
       // Reuse needs no space; a new file must fit under the directory-wide ceiling.

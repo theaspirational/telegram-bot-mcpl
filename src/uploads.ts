@@ -1,8 +1,9 @@
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
-import { basename, isAbsolute, relative, win32 } from 'node:path';
+import { basename, isAbsolute, join, relative, win32 } from 'node:path';
 import { InputFile } from 'grammy';
 import type { Config } from './config.js';
+import { descriptorName, descriptorPath } from './descriptor-path.js';
 
 // Only these deliberately authored messages may cross the tool error boundary.
 export class UploadFailure extends Error {}
@@ -47,7 +48,7 @@ export async function documentFile(content: unknown, config: Config): Promise<In
     if (!config.uploadRoot) throw new UploadFailure('path uploads require TELEGRAM_UPLOAD_ROOT (no upload root configured)');
     const parts = c.file.split('/');
     if (isAbsolute(c.file) || win32.isAbsolute(c.file) || c.file.includes('\\') || c.file.includes('\0') || parts.some(p => !p || p === '.' || p === '..')) throw new UploadFailure('upload path refused: absolute paths or traversal are not allowed');
-    // Linux descriptor-relative traversal: each ancestor is pinned before opening
+    // Descriptor-relative traversal (descriptor-path.ts): each ancestor is pinned before opening
     // its child, O_NOFOLLOW on EVERY component. Never reopen a checked pathname.
     try {
       const root = await realpath(config.uploadRoot);
@@ -55,11 +56,11 @@ export async function documentFile(content: unknown, config: Config): Promise<In
       try {
         for (const [index, part] of parts.entries()) {
           const last = index === parts.length - 1;
-          const handle = await open(`/proc/self/fd/${handles.at(-1)!.fd}/${part}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (last ? 0 : constants.O_DIRECTORY));
+          const handle = await open(`${await descriptorPath(handles.at(-1)!)}/${part}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (last ? 0 : constants.O_DIRECTORY));
           handles.push(handle);
         }
         const file = handles.at(-1)!;
-        if (!inside(root, await realpath(`/proc/self/fd/${file.fd}`))) throw new UploadFailure('upload path refused: outside the upload root');
+        if (!inside(root, await descriptorName(file, join(root, ...parts)))) throw new UploadFailure('upload path refused: outside the upload root');
         const stat = await file.stat();
         if (!stat.isFile()) throw new UploadFailure('upload path refused: not a regular file');
         if (stat.size > cap) throw new UploadFailure(`upload exceeds configured size cap (${cap} bytes)`);

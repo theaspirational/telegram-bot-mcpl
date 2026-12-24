@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { link, lstat, open, unlink, type FileHandle } from 'node:fs/promises';
+import { descriptorPath, DESCRIPTOR_PATHS } from './descriptor-path.js';
 import { MANAGED_USERNAME, MAX_MANAGED_BOTS, type ManagedBotRecord, type ManagedBotsState, type Store } from './state.js';
 
 const NOFOLLOW = constants.O_NOFOLLOW;
@@ -20,8 +21,8 @@ export const MANAGED_STATUS_TOOL = {
 
 /**
  * Private credential directory. The connector never creates it. A token is published with link(2) from a
- * 0600 temporary file, so an existing name is never replaced. Linux only: the verified directory descriptor is
- * used through /proc/self/fd so a swapped path cannot redirect later operations.
+ * 0600 temporary file, so an existing name is never replaced. Linux and macOS: the verified directory descriptor
+ * names the directory (descriptor-path.ts), so a swapped path cannot redirect later operations.
  */
 export class CredentialDirectory {
   constructor(readonly directory: string, private readonly uid: number | undefined = process.getuid?.()) {
@@ -39,11 +40,11 @@ export class CredentialDirectory {
 
   /**
    * Walks the configured path from "/" one component at a time. Every step is opened relative to the previous
-   * verified descriptor (through /proc/self/fd) with O_NOFOLLOW|O_DIRECTORY, so a link anywhere in the path,
+   * verified descriptor (descriptor-path.ts) with O_NOFOLLOW|O_DIRECTORY, so a link anywhere in the path,
    * not just in the last component, is refused, and a swapped path cannot redirect later operations.
    */
   private async openDirectory(): Promise<FileHandle> {
-    if (process.platform !== 'linux') throw new ManagedBotError('credential-dir-unsafe');
+    if (!DESCRIPTOR_PATHS) throw new ManagedBotError('credential-dir-unsafe');
     const unsafe = (): ManagedBotError => new ManagedBotError('credential-dir-unsafe');
     let current: FileHandle;
     try { current = await open('/', constants.O_RDONLY | constants.O_DIRECTORY); } catch { throw unsafe(); }
@@ -52,7 +53,7 @@ export class CredentialDirectory {
       const parts = this.directory.split('/').slice(1);
       for (let i = 0; i < parts.length; i++) {
         let next: FileHandle;
-        try { next = await open(`/proc/self/fd/${current.fd}/${parts[i]}`, constants.O_RDONLY | constants.O_DIRECTORY | NOFOLLOW); } catch { throw unsafe(); }
+        try { next = await open(`${await descriptorPath(current)}/${parts[i]}`, constants.O_RDONLY | constants.O_DIRECTORY | NOFOLLOW); } catch { throw unsafe(); }
         await current.close().catch(() => {});
         current = next;
         const info = await current.stat();
@@ -69,7 +70,7 @@ export class CredentialDirectory {
   async publish(botId: number, token: string): Promise<string> {
     const name = `${botId}.token`;
     const dir = await this.openDirectory();
-    const base = `/proc/self/fd/${dir.fd}`;
+    const base = await descriptorPath(dir);
     const temporary = `${base}/.incoming-${randomBytes(12).toString('hex')}`;
     let linked = false;
     try {

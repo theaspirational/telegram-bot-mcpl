@@ -70,7 +70,7 @@ Only one poller may use a given bot. A webhook must not be configured; this conn
 | `TELEGRAM_DRAFT_LIFETIME_MS` | Hard draft lifetime from the first chunk, even while growing; default 120000; range 1000–600000 |
 | `TELEGRAM_ALBUM_QUIET_MS` | Album quiet interval; default 800; range 20–10000; hard coalescing window 5 seconds |
 | `TELEGRAM_MAX_MEDIA_BYTES` | Max original download, default 20 MiB; up to Telegram's 20 MiB cloud-download limit |
-| `TELEGRAM_MEDIA_DIR` | Optional canonical absolute path of a private (mode 0700, owned by the connector user) directory for non-image originals. Required for non-image `fetch_media`; must already exist. Linux only |
+| `TELEGRAM_MEDIA_DIR` | Optional canonical absolute path of a private (mode 0700, owned by the connector user) directory for non-image originals. Required for non-image `fetch_media`; must already exist. Linux and macOS |
 | `TELEGRAM_MAX_MEDIA_TOTAL_BYTES` | Ceiling for all stored non-image originals in `TELEGRAM_MEDIA_DIR`, default 1 GiB (min 20 MiB, max 64 GiB). No automatic cleanup; the operator removes files |
 | `TELEGRAM_MANAGED_BOTS` | `1` enables owner-private managed-bot onboarding (off by default; `0` or unset keeps behavior unchanged). Requires `TELEGRAM_OWNER_USER_ID` and a bot with Bot Management Mode enabled in BotFather |
 | `TELEGRAM_MANAGED_BOT_CREDENTIAL_DIR` | Required with `TELEGRAM_MANAGED_BOTS=1`, no default. Canonical absolute path to an existing private directory (real directory, connector user, mode 0700; every ancestor a real directory owned by root or the connector user and not group/other-writable, except root-owned sticky directories such as `/tmp`; no symlink anywhere in the path) outside the media and state directories and outside every model-visible workspace mount. The connector never creates it |
@@ -893,7 +893,7 @@ without it only inline data works. `TELEGRAM_MAX_UPLOAD_BYTES` defaults to
 Bot API limit. Both sources are capped before upload, including growing files.
 Documents are buffered in memory; hosts should bound concurrent calls.
 
-Path uploads are Linux-only (`/proc/self/fd` required), fail closed on other
+Path uploads need Linux or macOS (paths through the open descriptor), fail closed on other
 platforms, and refuse absolute paths, backslashes, empty/dot/traversal components,
 nonregular files and **all symlinks below the configured root**, even internal
 ones. Hardlinks inside the upload root are followed; the root must be a trusted
