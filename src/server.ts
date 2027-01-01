@@ -936,6 +936,8 @@ export class TelegramMcplServer {
           || fromBot && (editKind(u) || actor?.id === this.config.ownerUserId || botAdmission(m, this.botPolicy, this.store.data.botId, this.botUsername, true) !== 'topic-service')) {
           this.terminal([item], 'unauthorized or unsupported update context'); continue;
         }
+        // Other bots do not shape the topic list. With sender_chat the sender is Telegram's stand-in bot for an anonymous admin, a person.
+        if (fromBot && !m.sender_chat && actor?.id !== this.store.data.botId && !this.botPolicy.allowedIds.has(actor!.id)) { this.terminal([item], 'bot-drop:topic-service'); continue; }
         const service = m.general_forum_topic_hidden || m.general_forum_topic_unhidden ? { ...m, message_thread_id: undefined } : m;
         const c = this.descriptor(service);
         this.terminal([item], c.topicDeleted ? 'deleted topic service ignored' : 'topic descriptor updated'); this.track(this.register(c)); continue;

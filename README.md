@@ -251,8 +251,12 @@ depth bounds only nested chains actually present.
 
 Self/owner bots, bot edits, unsafe/unsupported envelopes, malformed IDs/entity ranges,
 and owner-command impersonation remain denied. Every album member is rechecked.
-Topic lifecycle services are catalog-only independent of list/mode: never model
-input, inference or topic approval. Bot edit-wrapped services remain rejected.
+Topic service messages (topic created, edited, closed, reopened, General hidden or
+unhidden) only update the topic list: never model input, inference or topic approval.
+Those from people, anonymous admins included, from this bot and from bots listed in
+`TELEGRAM_ALLOWED_BOT_IDS` or by `/bots add` count; those from any other bot are
+dropped as `bot-drop:topic-service`, in either admission mode. Such a topic is learned
+from its first admitted message, without its name. Bot edit-wrapped services remain rejected.
 Chat/user/topic approval, unavailable/deleted, host accepted/open and grant fences
 are unchanged. Bot/channel attempts are durably consumed before asynchronous
 media/host work, terminal on ambiguous failure; humans keep their retries.
@@ -265,7 +269,8 @@ Enabled-path statuses are `bot-drop:not-allowlisted`, `bot-drop:no-mention-or-re
 `bot-drop:rate-limited`, `bot-drop:hourly-cap`, `bot-drop:depth-limit`,
 `bot-drop:edit`, `bot-drop:allowlisted-id-not-bot`, `bot-drop:owner-command`,
 `bot-drop:indirect-sender`, `bot-drop:delivery-failed`, `bot-drop:malformed`,
-`bot-drop:unlisted-capacity`, `bot-drop:self-echo`, `bot-drop:channel-echo-uncertain`. Counts
+`bot-drop:unlisted-capacity`, `bot-drop:self-echo`, `bot-drop:channel-echo-uncertain`,
+`bot-drop:topic-service`. Counts
 are retained receipt frequencies, not lifetime counters. Receipts add no content/names.
 Shared authorization rejection statuses are unchanged.
 

@@ -2931,12 +2931,12 @@ test('bot admission: enrolled owner-group bots stay non-owner and cannot click a
   } finally { await h.close(); }
 });
 
-for (const botWake of ['any', 'listed'] as const) test(`bot admission parity: bot topic services keep legacy descriptor-only behavior when off (${botWake})`, async () => {
+for (const botWake of ['any', 'listed'] as const) test(`bot admission: topic services of an unlisted bot leave the topic list alone (${botWake})`, async () => {
   const h = await harness({ config: { botWake, allowedChats: new Set([-1000]), allowedUsers: undefined } });
   try {
     await botDrain(h, [botUpdate(1, { text: undefined, entities: undefined, forum_topic_created: { name: 'Topic', icon_color: 7322096 } })]);
-    assert.equal(h.incoming.length, 0); assert.equal(h.store.data.channels['telegram:100:-1000:11'].topicName, 'Topic');
-    assert.ok(botReasons(h).includes('topic descriptor updated'));
+    assert.equal(h.incoming.length, 0); assert.deepEqual(h.store.data.channels, {});
+    assert.deepEqual(botReasons(h), ['bot-drop:topic-service']);
   } finally { await h.close(); }
 });
 
@@ -4301,7 +4301,7 @@ for (const botWake of ['any', 'listed'] as const) test(`unlisted wake parity: li
 });
 
 
-// F1 comparison matrix: the listed allowlist alone controls bot service handling.
+// F1 comparison matrix: this bot and listed bots update the topic list, other bots never do.
 for (const botWake of ['any', 'listed'] as const)
 for (const newTopics of ['open', 'closed'] as const)
 for (const ownerEnrollment of [false, true])
@@ -4329,7 +4329,9 @@ for (const [sender, id] of [['own', 100], ['third-party', 22], ['listed', 20]] a
           reasons: botReasons(h), incoming: h.incoming.length,
         });
         assert.equal(h.incoming.length, 0, 'topic services NEVER become model input');
-        {
+        if (id !== 100 && !(enabled && id === 20)) {
+          assert.deepEqual(h.store.data.channels, {}); assert.equal(botReasons(h).at(-1), 'bot-drop:topic-service');
+        } else {
           const generalService = 'general_forum_topic_hidden' in service || 'general_forum_topic_unhidden' in service;
           assert.equal(rows.length, generalService ? 2 : 1);
           const c = h.store.data.channels['telegram:100:-1000:11'];
@@ -4347,6 +4349,20 @@ for (const [sender, id] of [['own', 100], ['third-party', 22], ['listed', 20]] a
     } finally { await h.close(); }
   });
 }
+
+for (const botWake of ['any', 'listed'] as const) test(`topic services: only an allowlisted bot can close a known topic (${botWake})`, async () => {
+  const h = await ownerBotsHarness({ config: { botWake } });
+  const closed = (id: number, field = 'forum_topic_closed') => peer(id, { text: undefined, entities: undefined, [field]: {} });
+  const channel = () => h.store.data.channels['telegram:100:-1000:11'];
+  try {
+    await botsStep(h, [botUpdate(1, { from: { id: 9, is_bot: false, first_name: 'Operator' } })]);
+    const before = JSON.stringify(h.store.data.channels);
+    await botsStep(h, [closed(2)]);
+    assert.equal(JSON.stringify(h.store.data.channels), before); assert.equal(botReasons(h).at(-1), 'bot-drop:topic-service');
+    await botsStep(h, [ownerCommand(3, '/bots add 22'), closed(4)]); assert.equal(channel().topicClosed, true);
+    await botsStep(h, [ownerCommand(5, '/bots remove 22'), closed(6, 'forum_topic_reopened')]); assert.equal(channel().topicClosed, true);
+  } finally { await h.close(); }
+});
 
 for (const botWake of ['any', 'listed'] as const) test(`F1 runtime-only listed entries retain topic-service policy (${botWake})`, async () => {
   const h = await ownerBotsHarness({ config: { botWake, newTopics: 'closed' } });
@@ -4435,7 +4451,7 @@ test('F4 failed add preserves the existing unlisted budget until a durable membe
 });
 
 
-// Indirect service envelopes retain legacy catalog handling, not ordinary bot admission.
+// Only sender_chat marks Telegram's stand-in bot for an anonymous admin; other indirect envelopes are a bot's own.
 for (const botWake of ['any', 'listed'] as const)
 for (const enabled of [false, true])
 for (const [envelope, extra] of [
@@ -4452,7 +4468,7 @@ for (const [envelope, extra] of [
       await botsStep(h, [botUpdate(1, { from: { id: 22, is_bot: true, first_name: 'Peer' }, text: undefined, entities: undefined, forum_topic_created: { name: 'Indirect topic', icon_color: 7322096 }, ...extra })]);
       const result = await h.host.sendRequest('tools/call', { name: 'list_topics', arguments: {} }) as any;
       const rows = JSON.parse(result.content[0].text);
-      const learns = envelope !== 'non-accepted-chat';
+      const learns = envelope === 'sender_chat';
       assert.equal(h.incoming.length, 0, 'services never become host message input');
       assert.equal(Object.keys(h.store.data.channels).length, learns ? 1 : 0);
       assert.equal(rows.length, learns ? 1 : 0);
@@ -4460,7 +4476,7 @@ for (const [envelope, extra] of [
         assert.equal(rows[0].topicName, 'Indirect topic');
         assert.equal(rows[0].approved, false, 'catalog learning does not approve ordinary input');
       }
-      assert.equal(botReasons(h).at(-1), learns ? 'topic descriptor updated' : 'unauthorized or unsupported update context');
+      assert.equal(botReasons(h).at(-1), learns ? 'topic descriptor updated' : envelope === 'non-accepted-chat' ? 'unauthorized or unsupported update context' : 'bot-drop:topic-service');
       if (process.env.BOT_TOPIC_COMPARISON_FILE) appendFileSync(process.env.BOT_TOPIC_COMPARISON_FILE, JSON.stringify({ name, channels: h.store.data.channels, rows, reasons: botReasons(h), incoming: h.incoming.length }) + '\n');
     } finally { await h.close(); }
   });
@@ -4811,7 +4827,7 @@ test('message pins: catalog-only bot topic services do not create known pin targ
   for (const botWake of ['any', 'listed'] as const) {
     const h = await ownerBotsHarness({ config: { botWake } });
     try {
-      await botsStep(h, [peer(1, { text: undefined, entities: undefined, forum_topic_created: { name: 'Catalog only', icon_color: 7322096 } })]);
+      await botsStep(h, [peer(1, { from: { id: 100, is_bot: true, first_name: 'This bot' }, text: undefined, entities: undefined, forum_topic_created: { name: 'Catalog only', icon_color: 7322096 } })]);
       assert.equal(h.incoming.length, 0); assert.equal(h.store.data.channels['telegram:100:-1000:11'].topicName, 'Catalog only');
       await botsStep(h, [botUpdate(2, { from: { id: 9, is_bot: false, first_name: 'Human' } })]);
       const target = { channelId: 'telegram:100:-1000:11', messageId: 101 }; const start = h.calls.length;
@@ -5780,7 +5796,7 @@ for (const wake of ['any', 'listed'] as const) for (const admission of ['any', '
     } finally { await h.close(); }
   });
 
-  test(name('all topic services are catalog-only independent of list and never approve topics'), async () => {
+  test(name('topic services are catalog-only, from listed bots only, and never approve topics'), async () => {
     for (const ids of [new Set<number>(), new Set([20])]) {
       const h = await ownerBotsHarness({ config: { ...v2Config(wake, admission, { botMessages: { allowedIds: ids, minIntervalMs: 10000, hourlyCap: 30, maxReplyDepth: 3 } }), ...OWNER_CONFIG, newTopics: 'closed' } });
       try {
@@ -5791,6 +5807,7 @@ for (const wake of ['any', 'listed'] as const) for (const admission of ['any', '
         ];
         for (const [i, extra] of fields.entries()) await botsStep(h, [botUpdate(i + 1, { text: undefined, entities: undefined, ...extra })]);
         assert.equal(h.incoming.length, 0);
+        if (!ids.size) { assert.deepEqual(h.store.data.channels, {}); assert.ok(botReasons(h).every(r => r === 'bot-drop:topic-service')); continue; }
         assert.equal(h.store.data.channels['telegram:100:-1000:11'].topicName, 'Renamed');
         assert.equal(h.store.data.channels['telegram:100:-1000:11'].topicApproved, false);
         assert.equal(h.store.data.channels['telegram:100:-1000:0'].topicApproved, false);
