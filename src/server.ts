@@ -1181,8 +1181,7 @@ export class TelegramMcplServer {
       original.push({ ...m, ...(ref ? { media_ref: ref.uri } : {}) });
       if (ref) {
         this.store.save();
-        content.push({ type: 'resource', uri: ref.uri });
-        // Host resource stubs do not hydrate stdio URIs; expose the safe original identifier to the model.
+        // No resource block: the host cannot tell which server could read it, so it would never open.
         content.push({ type: 'text', text: `Attachment ${ref.name.slice(0, 256)} (${ref.mimeType}): ${ref.uri}. Retrieve the original with fetch_media using this exact URI.` });
         if (m.voice && this.config.transcription || m.photo) {
           this.require('tools', 'telegram.media');

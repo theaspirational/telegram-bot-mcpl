@@ -164,14 +164,15 @@ test('voice transcript and ordered photo album retain media and route two interl
     const voice = h.incoming.find((m) => m.threadId === '11')!;
     const album = h.incoming.find((m) => m.threadId === '12')!;
     assert.ok(voice.content.some((b: any) => b.type === 'text' && b.text.includes('Please compare the photos')));
-    assert.ok(voice.content.some((b: any) => b.type === 'resource' && b.uri.includes('voice-file')));
+    assert.ok(voice.content.some((b: any) => b.type === 'text' && /telegram-media:\S*voice-file\. Retrieve the original with fetch_media/.test(b.text)));
+    assert.ok(!h.incoming.some((m) => m.content.some((b: any) => b.type === 'resource')), 'no reference the host cannot open');
     assert.deepEqual(album.metadata.telegram.messages.map((m: any) => m.message_id), [201, 202]);
     assert.equal(album.content.filter((b: any) => b.type === 'image' && b.data === JPEG.toString('base64')).length, 2);
     assert.equal(album.metadata.telegram.messages[0].caption_entities[0].type, 'bold');
     assert.ok(album.tags.includes('telegram:album'));
     await h.publish('voice answer', 11); await h.publish('photo answer', 12);
     assert.deepEqual(h.calls.filter((c) => c.method === 'sendRichMessage').map((c) => c.args.message_thread_id), [11, 12]);
-    const uri = voice.content.find((b: any) => b.type === 'resource').uri;
+    const uri = voice.metadata.telegram.messages[0].media_ref;
     const original: any = await h.host.sendRequest('resources/read', { uri });
     assert.equal(original.contents[0].blob, JPEG.toString('base64'));
     assert.ok(h.fetched.every((url) => new URL(url).hostname === 'api.telegram.org'));
@@ -259,7 +260,7 @@ test('canonical media fetch refuses path traversal and unauthorized closed-chann
   try {
     await h.server.receive([update(1, 11, { text: undefined, document: { file_id: 'document', file_unique_id: 'doc', file_name: 'doc.txt', mime_type: 'text/plain' } })]);
     await until(() => h.incoming.length === 1, 'document ref');
-    const uri = h.incoming[0].content.find((b: any) => b.type === 'resource').uri;
+    const uri = h.incoming[0].metadata.telegram.messages[0].media_ref;
     h.server.telegram.api.config.use(async (_previous, method, _payload) => { if (method === 'getFile') return { ok: true, result: { file_id: 'document', file_unique_id: 'doc', file_path: '../outside' } } as never; throw new Error('unexpected'); });
     await assert.rejects(h.host.sendRequest('resources/read', { uri }), /non-canonical/);
     assert.equal(h.fetched.length, 0);
@@ -749,7 +750,7 @@ test('permanent file failure and unreadable photos deliver structured errors wit
     assert.equal(h.store.data.pending.length, 0);
     assert.equal(h.incoming[0].metadata.telegram.messages[0].media_error, 'Telegram media download failed (404)');
     assert.ok(h.incoming[0].content.some((b: any) => b.type === 'text' && b.text.includes('could not be materialized') && b.text.includes('telegram-media://100/1000/11/missing-photo')));
-    assert.ok(h.incoming[0].content.some((b: any) => b.type === 'resource'));
+    assert.ok(!h.incoming[0].content.some((b: any) => b.type === 'resource'));
     assert.ok(!JSON.stringify(h.incoming).includes(FAKE_TOKEN));
   } finally { await h.close(); }
   const unreadable = await harness({ download: async () => new Response('not an image') });
@@ -2285,7 +2286,7 @@ test('managed bots off: a managed_bot_created service message is delivered exact
 });
 
 // Reply-context goldens captured through channels/incoming before the implementation change.
-test('reply context parity: non-reply text, photo and album are byte-identical to 0ff5de6', async () => {
+test('reply context parity: non-reply text, photo and album are byte-identical to 0ff5de6 without its resource blocks', async () => {
   const h = await harness();
   try {
     const photo = (file: string) => [{ file_id: file, file_unique_id: file, width: 32, height: 32, file_size: 11 }];
