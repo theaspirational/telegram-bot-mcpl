@@ -69,6 +69,7 @@ export class Store {
   data: Data;
   private lock: string;
   private closed = false;
+  private written?: string;
   constructor(readonly file: string) {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     this.lock = `${file}.lock`;
@@ -126,13 +127,17 @@ export class Store {
   }
   save(): void {
     const body = JSON.stringify(this.data);
+    if (body === this.written) return;
     if (Buffer.byteLength(body) > MAX_STATE_BYTES) throw new Error('state size ceiling reached; pending data retained on disk');
+    // After a failure midway the disk may hold either content, so the next save must not be skipped.
+    this.written = undefined;
     const temporary = `${this.file}.tmp`;
     const fd = openSync(temporary, 'w', 0o600);
     try { writeFileSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(temporary, this.file);
     const directory = openSync(dirname(this.file), 'r');
     try { fsyncSync(directory); } finally { closeSync(directory); }
+    this.written = body;
   }
   receipt(id: string, status: string): void {
     this.data.receipts.push({ id, status, at: Date.now() });

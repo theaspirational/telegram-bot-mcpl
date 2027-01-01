@@ -1,8 +1,9 @@
 import { rawHtmlBoundarySources } from './decision-boundary-fixtures.js';
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
-import { appendFileSync, chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, mkdirSync, writeFileSync } from 'node:fs';
+import fs, { appendFileSync, chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -279,6 +280,37 @@ test('state corruption and duplicate ownership fail closed', () => {
     writeFileSync(file, '{invalid');
     assert.throws(() => new Store(file), /corrupt/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the state file is written only when it changes', async () => {
+  const h = await harness();
+  const writes = async (action: () => Promise<unknown>) => { const at = () => statSync(h.file, { bigint: true }).mtimeNs; const before = at(); await action(); await sleep(60); return at() !== before; };
+  try {
+    await h.learn(); h.store.save();
+    h.store.data.pending.push({ update: update(1000), receivedAt: 0, attempts: 0, nextAttempt: Date.now() + 60000 });
+    assert.equal(await writes(() => h.server.receive([])), false, 'an empty poll writes nothing, not even what waits in memory');
+    h.store.data.pending = [];
+    assert.equal(await writes(() => h.server.receive([update(1)])), false, 'nor does a repeated update');
+    assert.equal(await writes(() => h.host.sendRequest('channels/open', { channelId: 'telegram:100:1000:11' })), false, 'nor opening an open channel');
+    assert.equal(await writes(() => h.server.receive([update(2)])), true);
+    assert.equal(JSON.parse(readFileSync(h.file, 'utf8')).offset, 3);
+    const save = JSON.stringify(h.store.data);
+    h.store.data.offset++; h.store.save(); h.store.data.offset--; h.store.save();
+    assert.equal(readFileSync(h.file, 'utf8'), save, 'a change back is a change');
+  } finally { await h.close(); }
+});
+
+test('a save that failed midway is not taken for the content on disk', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'telegram-mcpl-save-')); const file = join(dir, 'state.json');
+  const store = new Store(file); const sync = fs.fsyncSync; let calls = 0;
+  const offset = () => JSON.parse(readFileSync(file, 'utf8')).offset;
+  try {
+    store.save();
+    // The first sync is the file's, the second, after the rename, the directory's.
+    t.mock.method(fs, 'fsyncSync', (fd: number) => { if (++calls === 2) throw new Error('disk failure'); sync(fd); }); syncBuiltinESMExports();
+    store.data.offset = 1; assert.throws(() => store.save(), /disk failure/); assert.equal(offset(), 1);
+    store.data.offset = 0; store.save(); assert.equal(offset(), 0);
+  } finally { t.mock.restoreAll(); syncBuiltinESMExports(); store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a failed save at shutdown still releases the state lock', async () => {

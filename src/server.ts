@@ -510,14 +510,16 @@ export class TelegramMcplServer {
   /** Store the entire Telegram batch before any subsequent getUpdates acknowledges its offset. */
   async receive(updates: Update[]): Promise<void> {
     const now = Date.now();
+    let received = false;
     for (const update of [...updates].sort((a, b) => a.update_id - b.update_id)) {
       if (!Number.isSafeInteger(update.update_id) || update.update_id < 0) throw new Error('invalid Telegram update ID');
       if (update.update_id < this.store.data.offset || this.store.data.pending.some((p) => p.update.update_id === update.update_id)) continue;
       if (this.store.data.pending.length >= MAX_PENDING) throw new Error('pending update ceiling reached; polling halted');
       this.store.data.pending.push({ update, receivedAt: now, attempts: 0, nextAttempt: 0 });
       this.store.data.offset = Math.max(this.store.data.offset, update.update_id + 1);
+      received = true;
     }
-    this.store.save();
+    if (received) this.store.save();
     this.discardBotImpersonators();
     this.handleGroupCommands();
     this.handleManaged();
