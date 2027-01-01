@@ -1,8 +1,9 @@
 import type { ForwardAdmission } from './forwarding.js';
 import type { DecisionState, DecisionAdmission } from './decisions.js';
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { MAX_ALLOWED_BOTS } from './config.js';
+import { releaseLock, takeLock } from './state-lock.js';
 import type { ChannelDescriptor } from '@animalabs/mcpl-core';
 import type { ForumTopic, Update } from 'grammy/types';
 
@@ -67,15 +68,18 @@ export const MAX_STATE_BYTES = 32 * 1024 * 1024;
 export class Store {
   data: Data;
   private lock: string;
+  private closed = false;
   constructor(readonly file: string) {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     this.lock = `${file}.lock`;
-    try { mkdirSync(this.lock, { mode: 0o700 }); }
-    catch { throw new Error('state ownership lock exists; stop the owner, or inspect and remove the stale lock before recovery'); }
-    writeFileSync(`${this.lock}/pid`, String(process.pid), { mode: 0o600 });
+    takeLock(this.lock);
     try {
       this.data = existsSync(file) ? this.load(file) : { version: 1, botId: null, offset: 0, channels: {}, pending: [], media: {}, sent: [], receipts: [] };
-    } catch { this.close(); throw new Error('state is corrupt or unsupported; refusing to start'); }
+    } catch (e) {
+      this.close();
+      // A parser's message quotes the file, which is private.
+      throw new Error(`state is corrupt or unsupported (${e instanceof SyntaxError ? 'not valid JSON' : e instanceof Error ? e.message : 'unreadable'}); refusing to start`);
+    }
   }
   private load(file: string): Data {
     if (statSync(file).size > MAX_STATE_BYTES) throw new Error('state too large');
@@ -155,5 +159,10 @@ export class Store {
     this.data.sent = this.data.sent.slice(-2000);
     this.save();
   }
-  close(): void { rmSync(this.lock, { recursive: true, force: true }); }
+  close(): void {
+    // Once only: later the lock may be the next owner's.
+    if (this.closed) return;
+    this.closed = true;
+    releaseLock(this.lock);
+  }
 }

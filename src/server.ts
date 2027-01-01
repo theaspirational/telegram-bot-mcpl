@@ -1977,7 +1977,7 @@ export class TelegramMcplServer {
   private async shutdown(): Promise<void> {
     this.stopped = true;
     this.typing.dispose();
-    this.discardReactionNotes();
+    try { this.discardReactionNotes(); } catch (e) { this.log(this.safeError(e)); }
     this.epoch++;
     this.pollAbort.abort();
     this.telegram.close();
@@ -1985,6 +1985,6 @@ export class TelegramMcplServer {
     if (this.tickTimer) clearTimeout(this.tickTimer);
     for (const s of this.streams.values()) this.cancelStream(s);
     await Promise.allSettled([...this.tasks, ...(this.pollTask ? [this.pollTask] : []), ...(this.draining ? [this.draining] : []), ...this.output.values()]);
-    this.store.save(); this.store.close();
+    try { this.store.save(); } finally { this.store.close(); }
   }
 }

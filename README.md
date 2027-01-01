@@ -577,8 +577,7 @@ Submitted operations become **uncertain**, never blindly replayed. Restarting
 with recording off does not activate controls or cleanup; re-enabling does not
 renew lifetime. Optional decision fields remain uninterpreted while off, just as
 on the baseline; enabling validates them and fails closed on corruption. Inspect Telegram and issue a confirmed explicit agent edit to
-reconcile an uncertain question. Do not delete a Store ownership lock until its
-previous process is known to have stopped.
+reconcile an uncertain question.
 
 Local rendering failures, API rejection/rate limits, ambiguous network/server
 outcomes, mismatched returned bindings/keyboards, expiry and pin failure never
@@ -734,7 +733,9 @@ This is a bounded JSON snapshot store: 1000 pending updates, 500 learned channel
 
 Albums coalesce after quiet time or five seconds from their first item. Items arriving after an album was delivered form a later delivery rather than rewriting the original event. If the grant is withheld, incoming updates stay durable; unauthorized/business/ephemeral/guest/channel-direct-message contexts are rejected with explicit receipts and do not start model work. The connector polls only ordinary supported update kinds.
 
-Ownership uses an exclusive `<state-file>.lock` directory. API requests have a 35-second timeout (above the 25-second long poll). Graceful shutdown cancels polling, active API/download requests and the ASR subprocess, waits for in-flight work, persists pending updates and releases the lock. Unfinished valid input remains queued for the next process. A crashed process can leave its lock behind: verify the PID in `lock/pid` is no longer alive, inspect the state, then remove that stale lock before restart. The connector deliberately refuses automatic takeover. Set the service shutdown deadline above the 35-second API ceiling with cleanup grace (e.g. 180 seconds). ASR shutdown cancels and reaps the child rather than waiting for its configured transcription timeout.
+Ownership uses an exclusive `<state-file>.lock` file that names its owner. It appears in one step by a hard link, so the state file must be on a filesystem that has them (FAT and exFAT don't); elsewhere the start fails and says so. API requests have a 35-second timeout (above the 25-second long poll). Graceful shutdown cancels polling, active API/download requests and the ASR subprocess, waits for in-flight work, persists pending updates and releases the lock. Unfinished valid input remains queued for the next process. A killed process or a full disk can leave the lock behind. The next start takes it over when its owner is gone: no process has the PID in the lock, or a later process has it (told by the start time stored with it, also after a reboot). One start at a time does that, under a second lock whose name ends in `.takeover`. While the owner runs, under any user, or when the system can't tell, the start is refused and stderr says why. PIDs mean nothing across machines or containers, so never share a state file between them. Set the service shutdown deadline above the 35-second API ceiling with cleanup grace (e.g. 180 seconds). ASR shutdown cancels and reaps the child rather than waiting for its configured transcription timeout.
+
+Older versions made the lock a directory and then wrote only the PID into it. Both versions refuse to start over each other's lock. A directory that names no process can be an older version's start in progress, so it is taken over only after 10 seconds; until then starts are refused. Two limits remain at the update from one. A lock they left behind is refused while any process has that PID, even an unrelated one or, in a container, the new start itself: make sure the old connector is stopped, then remove the lock directory. And an older version that pauses for more than 10 seconds between creating its lock and writing its PID looks like a leftover, so both would run: stop the old one before starting the new one.
 
 
 ### Owner-approved protocol boundary: plain MCP is basic messaging only

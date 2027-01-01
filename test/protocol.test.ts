@@ -281,6 +281,14 @@ test('state corruption and duplicate ownership fail closed', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a failed save at shutdown still releases the state lock', async () => {
+  const h = await harness();
+  h.store.save = () => { throw new Error('disk full'); };
+  await assert.rejects(h.close(false), /disk full/);
+  assert.equal(existsSync(`${h.file}.lock`), false);
+  rmSync(h.dir!, { recursive: true, force: true });
+});
+
 test('callbacks acknowledge while ASR is busy and still deliver if acknowledgment fails', async () => {
   const h = await harness({ config: { defaultButtons: buttons([[{ text: 'Continue', callback_data: 'continue' }]]), transcription: [process.execPath, '-e', 'setTimeout(()=>process.stdout.write("slow transcript"),500)'] }, beforeCall: async (method) => { if (method === 'answerCallbackQuery') throw new Error('expired callback query'); } });
   try {
@@ -1155,7 +1163,7 @@ test('old version-1 states stay compatible and invalid or differently-owned grou
     const source = import.meta.url.endsWith('.ts');
     const cli = fileURLToPath(new URL(`../src/index.${source ? 'ts' : 'js'}`, import.meta.url));
     const startup = spawnSync(process.execPath, process.versions.bun ? ['--no-env-file', cli] : source ? ['--import', 'tsx', cli] : [cli], { env: { TELEGRAM_BOT_TOKEN: FAKE_TOKEN, TELEGRAM_STATE_FILE: file, TELEGRAM_OWNER_USER_ID: '9', TELEGRAM_ALLOWED_CHAT_IDS: '9', TELEGRAM_ALLOWED_USER_IDS: '9' }, encoding: 'utf8', timeout: 5000 });
-    assert.equal(startup.status, 1); assert.match(startup.stderr, /startup failed/);
+    assert.equal(startup.status, 1); assert.match(startup.stderr, /startup failed: enrolled groups belong to another owner/);
     assert.equal(existsSync(`${file}.lock`), false, 'constructor rejection releases the owned state lock');
     assert.ok(!startup.stderr.includes(FAKE_TOKEN));
   } finally { rmSync(dir, { recursive: true, force: true }); }
