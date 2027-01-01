@@ -1,9 +1,9 @@
 import { constants } from 'node:fs';
-import { open, realpath } from 'node:fs/promises';
+import { lstat, open, realpath, type FileHandle } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, win32 } from 'node:path';
 import { InputFile } from 'grammy';
 import type { Config } from './config.js';
-import { descriptorName, descriptorPath } from './descriptor-path.js';
+import { descriptorName, descriptorPath, WINDOWS } from './descriptor-path.js';
 
 // Only these deliberately authored messages may cross the tool error boundary.
 export class UploadFailure extends Error {}
@@ -31,7 +31,17 @@ function filename(name: string): string {
 }
 function inside(root: string, path: string): boolean {
   const r = relative(root, path);
-  return r !== '' && r !== '..' && !r.startsWith('../') && !isAbsolute(r);
+  return r !== '' && r !== '..' && !r.startsWith('../') && !r.startsWith('..\\') && !isAbsolute(r);
+}
+/** Windows: no link on the way, looked at after the file is open, and the open file is the one that the path names. */
+async function onWindows(root: string, parts: string[]): Promise<FileHandle> {
+  const path = join(root, ...parts);
+  if (parts.some(part => /[:<>"|?*]|[. ]$/.test(part))) throw new UploadFailure('upload path refused: not a name of a file on Windows');
+  const file = await open(path, constants.O_RDONLY);
+  try {
+    for (let n = 1; n <= parts.length; n++) if ((await lstat(join(root, ...parts.slice(0, n)))).isSymbolicLink()) throw new Error('a link');
+    return file;
+  } catch (e) { await file.close(); throw e; }
 }
 export async function documentFile(content: unknown, config: Config): Promise<InputFile> {
   const cap = uploadCap(config);
@@ -52,9 +62,9 @@ export async function documentFile(content: unknown, config: Config): Promise<In
     // its child, O_NOFOLLOW on EVERY component. Never reopen a checked pathname.
     try {
       const root = await realpath(config.uploadRoot);
-      const handles = [await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)];
+      const handles: FileHandle[] = WINDOWS ? [await onWindows(root, parts)] : [await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)];
       try {
-        for (const [index, part] of parts.entries()) {
+        if (!WINDOWS) for (const [index, part] of parts.entries()) {
           const last = index === parts.length - 1;
           const handle = await open(`${await descriptorPath(handles.at(-1)!)}/${part}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | (last ? 0 : constants.O_DIRECTORY));
           handles.push(handle);

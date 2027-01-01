@@ -1,8 +1,8 @@
 import { constants } from 'node:fs';
 import { open, link, lstat, readdir, unlink, type FileHandle } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
-import { join } from 'node:path';
-import { descriptorPath, DESCRIPTOR_PATHS } from './descriptor-path.js';
+import { join, resolve } from 'node:path';
+import { descriptorPath, DESCRIPTOR_PATHS, WINDOWS } from './descriptor-path.js';
 
 /** Failure with a fixed, safe message: never carries paths, errno text or file contents. */
 export class MediaStoreError extends Error {
@@ -51,12 +51,14 @@ export function safeClaimedMime(value: unknown): string {
  * Private, content-addressed storage for non-image attachments. Files are written exclusively and published
  * with link(2), which cannot replace an existing name. Nothing here opens, parses or executes content.
  * Linux and macOS: the verified directory descriptor names the directory (descriptor-path.ts), so a swapped or
- * symlinked directory cannot redirect later operations.
+ * symlinked directory cannot redirect later operations. Windows: the directory is looked at before each write, and named
+ * by its path after that (descriptor-path.ts).
  */
+interface Directory { base: string; sync(): Promise<unknown>; close(): Promise<unknown> }
 export class MediaStore {
   private queue: Promise<unknown> = Promise.resolve();
   constructor(readonly directory: string, readonly limits: MediaLimits, private readonly uid: number | undefined = process.getuid?.()) {
-    if (!directory.startsWith('/') || directory.split('/').includes('..') || directory.includes('\0')) throw new MediaStoreError('media directory must be a canonical absolute path');
+    if ((WINDOWS ? resolve(directory) !== directory : !directory.startsWith('/') || directory.split('/').includes('..')) || directory.includes('\0')) throw new MediaStoreError('media directory must be a canonical absolute path');
     if (!Number.isSafeInteger(limits.maxFileBytes) || limits.maxFileBytes < 1 || !Number.isSafeInteger(limits.maxTotalBytes) || limits.maxTotalBytes < limits.maxFileBytes) throw new MediaStoreError('invalid media size limits');
   }
 
@@ -66,11 +68,12 @@ export class MediaStore {
     return run;
   }
 
-  private async openDirectory(): Promise<FileHandle> {
-    if (!DESCRIPTOR_PATHS) throw new MediaStoreError('private media storage requires Linux or macOS');
+  private async openDirectory(): Promise<Directory> {
+    if (!DESCRIPTOR_PATHS && !WINDOWS) throw new MediaStoreError('private media storage requires Linux, macOS or Windows');
     let link_: Awaited<ReturnType<typeof lstat>>;
     try { link_ = await lstat(this.directory); } catch { throw new MediaStoreError('media directory is unavailable'); }
     if (!link_.isDirectory()) throw new MediaStoreError('media directory must be a real directory, not a link');
+    if (WINDOWS) return { base: this.directory, sync: async () => {}, close: async () => {} };
     let handle: FileHandle;
     try { handle = await open(this.directory, constants.O_RDONLY | constants.O_DIRECTORY | NOFOLLOW); } catch { throw new MediaStoreError('media directory is unavailable'); }
     try {
@@ -78,7 +81,7 @@ export class MediaStore {
       if (info.dev !== link_.dev || info.ino !== link_.ino) throw new MediaStoreError('media directory changed while opening');
       if (this.uid !== undefined && info.uid !== this.uid) throw new MediaStoreError('media directory must be owned by the connector user');
       if ((info.mode & 0o077) !== 0) throw new MediaStoreError('media directory must be private (no group or other access)');
-      return handle;
+      return { base: await descriptorPath(handle), sync: () => handle.sync(), close: () => handle.close() };
     } catch (e) { await handle.close(); throw e; }
   }
 
@@ -91,7 +94,7 @@ export class MediaStore {
     const saved = (reused: boolean): SavedMedia => ({ path: join(this.directory, name), name, bytes: bytes.length, sha256, sniffedType: type.label, claimedMimeType: safeClaimedMime(claimedMime), reused });
     const directory = await this.openDirectory();
     try {
-      const base = await descriptorPath(directory);
+      const { base } = directory;
       const existing = await this.verifyExisting(`${base}/${name}`, sha256, bytes.length);
       if (existing) return saved(true);
       // Reuse needs no space; a new file must fit under the directory-wide ceiling.
@@ -134,7 +137,7 @@ export class MediaStore {
     }
     try {
       const info = await file.stat();
-      if (!info.isFile() || info.size !== size || (this.uid !== undefined && info.uid !== this.uid) || (info.mode & 0o077) !== 0) throw new MediaStoreError('stored attachment failed verification; refusing to overwrite');
+      if (!info.isFile() || info.size !== size || (this.uid !== undefined && info.uid !== this.uid) || (!WINDOWS && (info.mode & 0o077) !== 0)) throw new MediaStoreError('stored attachment failed verification; refusing to overwrite');
       const hash = createHash('sha256'); const chunk = Buffer.allocUnsafe(1024 * 1024); let read = 0;
       while (read < size) {
         const { bytesRead } = await file.read(chunk, 0, Math.min(chunk.length, size - read), read);

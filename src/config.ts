@@ -2,6 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import type { InlineKeyboardMarkup } from 'grammy/types';
 import { DRAFT_STALE_MS, DRAFT_LIFETIME_MS } from './draft-limits.js';
+import { WINDOWS } from './descriptor-path.js';
 
 export interface BotMessagesConfig {
   allowedIds: Set<number>;
@@ -108,7 +109,7 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
   let token = env.TELEGRAM_BOT_TOKEN;
   if (!token && env.TELEGRAM_BOT_TOKEN_FILE) {
     const stat = statSync(env.TELEGRAM_BOT_TOKEN_FILE);
-    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (process.getuid && stat.uid !== process.getuid())) throw new Error('bot token file must be owner-only and owned by the current user');
+    if (!stat.isFile() || (!WINDOWS && (stat.mode & 0o077) !== 0) || (process.getuid && stat.uid !== process.getuid())) throw new Error('bot token file must be owner-only and owned by the current user');
     token = readFileSync(env.TELEGRAM_BOT_TOKEN_FILE, 'utf8').trim();
   }
   if (!token || !/^\d+:[A-Za-z0-9_-]{20,}$/.test(token)) throw new Error('valid TELEGRAM_BOT_TOKEN or private TELEGRAM_BOT_TOKEN_FILE required');

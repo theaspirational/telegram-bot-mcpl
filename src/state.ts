@@ -3,6 +3,7 @@ import type { DecisionState, DecisionAdmission } from './decisions.js';
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { MAX_ALLOWED_BOTS } from './config.js';
+import { WINDOWS } from './descriptor-path.js';
 import type { ChannelDescriptor } from '@animalabs/mcpl-core';
 import type { ForumTopic, Update } from 'grammy/types';
 
@@ -63,6 +64,15 @@ export const MAX_TOPIC_REQUESTS = 200;
 export const MAX_PENDING = 1000;
 export const MAX_STATE_BYTES = 32 * 1024 * 1024;
 
+/** Windows refuses a rename while another program, such as its virus scanner, has the file open. That passes. */
+function replace(from: string, to: string): void {
+  for (let left = WINDOWS ? 60 : 0; ; left--) {
+    try { return renameSync(from, to); }
+    catch (e) { if (!left || !['EPERM', 'EACCES', 'EBUSY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+}
+
 /** ponytail: bounded atomic JSON snapshots; use SQLite if >1000 pending updates or snapshot cost matters. */
 export class Store {
   data: Data;
@@ -70,12 +80,20 @@ export class Store {
   constructor(readonly file: string) {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
     this.lock = `${file}.lock`;
+    // Windows has no signal to end a program by, so an owner that was ended could not take its lock away.
+    if (WINDOWS && this.ownerEnded()) rmSync(this.lock, { recursive: true, force: true });
     try { mkdirSync(this.lock, { mode: 0o700 }); }
     catch { throw new Error('state ownership lock exists; stop the owner, or inspect and remove the stale lock before recovery'); }
     writeFileSync(`${this.lock}/pid`, String(process.pid), { mode: 0o600 });
     try {
       this.data = existsSync(file) ? this.load(file) : { version: 1, botId: null, offset: 0, channels: {}, pending: [], media: {}, sent: [], receipts: [] };
     } catch { this.close(); throw new Error('state is corrupt or unsupported; refusing to start'); }
+  }
+  private ownerEnded(): boolean {
+    let pid: number;
+    try { pid = Number(readFileSync(`${this.lock}/pid`, 'utf8')); } catch { return false; }
+    if (!Number.isSafeInteger(pid) || pid < 1) return false;
+    try { process.kill(pid, 0); return false; } catch (e) { return (e as NodeJS.ErrnoException).code === 'ESRCH'; }
   }
   private load(file: string): Data {
     if (statSync(file).size > MAX_STATE_BYTES) throw new Error('state too large');
@@ -126,7 +144,8 @@ export class Store {
     const temporary = `${this.file}.tmp`;
     const fd = openSync(temporary, 'w', 0o600);
     try { writeFileSync(fd, body); fsyncSync(fd); } finally { closeSync(fd); }
-    renameSync(temporary, this.file);
+    replace(temporary, this.file);
+    if (WINDOWS) return;
     const directory = openSync(dirname(this.file), 'r');
     try { fsyncSync(directory); } finally { closeSync(directory); }
   }
