@@ -476,6 +476,8 @@ per-message enrollment or `off` to disable recording (and unset auto-pin).
 This is a shared decision interface, not a general navigation keyboard or a
 per-user poll.
 
+Ask one question with buttons per message: a press closes the whole keyboard.
+
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `TELEGRAM_DECISION_RECORDING` | `all` | `off`, `manual`, or `all` |
