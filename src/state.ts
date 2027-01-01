@@ -64,7 +64,7 @@ export const MAX_TOPIC_REQUESTS = 200;
 export const MAX_PENDING = 1000;
 export const MAX_STATE_BYTES = 32 * 1024 * 1024;
 
-/** ponytail: bounded atomic JSON snapshots; use SQLite if >1000 pending updates or snapshot cost matters. */
+/** Bounded atomic JSON snapshots; use SQLite if >1000 pending updates or snapshot cost matters. */
 export class Store {
   data: Data;
   private lock: string;
