@@ -6,6 +6,8 @@ import type { Data, Store } from './state.js';
 
 export const DECISION_PREFIX = 'mcpl:decision:v1:';
 export const DECISION_LIMITS = { records: 256, bytes: 8 * 1024 * 1024, recordBytes: 256 * 1024, lifetime: 7 * 86400000, outbox: 1000, tombstones: 2000 };
+// A notice the host does not take is repeated after 2 s, 4 s, ... 5 min, and given up after 20 attempts.
+export const DECISION_RETRY = { first: 2000, max: 300000, attempts: 20 };
 export const DECISION_CODES = ['render-unsupported', 'text-too-long', 'enrollment-skipped', 'edit-rejected', 'edit-rate-limited', 'edit-uncertain', 'policy-cancelled', 'pin-failed', 'restore-unavailable'] as const;
 export type DecisionCode = typeof DECISION_CODES[number];
 const DECISION_HINTS: Record<DecisionCode, string> = {
@@ -33,7 +35,7 @@ export interface DecisionRecord {
 }
 export interface DecisionAdmission { channelId: string; messageId: number; generation: string; kind: 'choice' | 'restore' | 'expired'; }
 interface Tombstone { enabledAtSend: true; channelId: string; messageId: number; generation: string; hash: string; choiceHashes?: string[]; }
-export interface DecisionStatus { id: string; channelId: string; messageId: number; operationId: string; code: DecisionCode; afterUpdate?: number; nextAttempt: number; }
+export interface DecisionStatus { id: string; channelId: string; messageId: number; operationId: string; code: DecisionCode; afterUpdate?: number; nextAttempt: number; attempts?: number; }
 export interface DecisionState { forwarding?: ForwardState; records: DecisionRecord[]; tombstones: Tombstone[]; outbox: DecisionStatus[]; }
 export class DecisionError extends Error { constructor(readonly code: DecisionCode) { super(decisionFailure(code)); } }
 const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
@@ -194,11 +196,11 @@ export function validateDecisions(s: DecisionState, data: Data, forwarding = fal
     if (r.operation && (!Number.isSafeInteger(r.operation.updateId) || r.operation.updateId < 0 || !['choice', 'restore'].includes(r.operation.kind) || r.operation.token !== undefined && !/^[\w-]{22}$/.test(r.operation.token) || !['submitted', 'confirmed', 'failed'].includes(r.operation.state))) bad();
   }
   for (const t of s.tombstones) if (t.enabledAtSend !== true || !binding(t) || !/^[\w-]{22}$/.test(t.generation) || !/^[a-f0-9]{64}$/.test(t.hash) || t.choiceHashes !== undefined && (!Array.isArray(t.choiceHashes) || t.choiceHashes.length > 64 || t.choiceHashes.some(h => !/^[a-f0-9]{64}$/.test(h)) || new Set(t.choiceHashes).size !== t.choiceHashes.length)) bad();
-  for (const o of s.outbox) if (typeof o.id !== 'string' || o.id.length > 250 || !data.channels[o.channelId] || !Number.isSafeInteger(o.messageId) || typeof o.operationId !== 'string' || o.operationId.length > 150 || !DECISION_CODES.includes(o.code) || !Number.isFinite(o.nextAttempt) || o.nextAttempt < 0 || o.afterUpdate !== undefined && !Number.isSafeInteger(o.afterUpdate)) bad();
+  for (const o of s.outbox) if (typeof o.id !== 'string' || o.id.length > 250 || !data.channels[o.channelId] || !Number.isSafeInteger(o.messageId) || typeof o.operationId !== 'string' || o.operationId.length > 150 || !DECISION_CODES.includes(o.code) || !Number.isFinite(o.nextAttempt) || o.nextAttempt < 0 || o.attempts !== undefined && (!Number.isSafeInteger(o.attempts) || o.attempts < 0) || o.afterUpdate !== undefined && !Number.isSafeInteger(o.afterUpdate)) bad();
 }
 
 export class Decisions {
-  constructor(private store: Store, private now = Date.now, private admitted: (channelId: string) => boolean = () => true, private forwarding = false, private logCode: (code: DecisionCode) => void = () => {}) {
+  constructor(private store: Store, private now = Date.now, private admitted: (channelId: string) => boolean = () => true, private forwarding = false, private logCode: (code: DecisionCode) => void = () => {}, private granted: () => boolean = () => true) {
     // Off must retain the baseline Store's treatment of unknown optional fields.
     // This component exists only when recording is enabled.
     const d = store.data;
@@ -320,6 +322,8 @@ export class Decisions {
     const s = this.state; const id = `decision:${channelId}:${messageId}:${operationId}`;
     if (s.outbox.some(o => o.id === id)) return;
     this.logCode(code);
+    // Without the decisions grant every message with buttons fails to enroll, and no notice about it can be delivered.
+    if (operationId === 'enrollment' && !this.granted()) return;
     // Another failure from one message cannot consume a different enrolled
     // question's reserved slot, even if its own earlier diagnostic was rejected.
     const unfilled = s.records.filter(r => !(r.channelId === channelId && r.messageId === messageId) && !s.outbox.some(o => o.channelId === r.channelId && o.messageId === r.messageId)).length;

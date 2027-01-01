@@ -6967,8 +6967,12 @@ test('decision enrollment diagnostics: preserve render, length, capacity and pol
       await assert.rejects(decisionSend(h,{text}),new RegExp(`enrollment unavailable.*${code}`));
       const messageId = await decisionSend(h,{text,record_decision:undefined});
       assert.equal(h.store.data.decisions!.records.find(r=>r.messageId===messageId)?.enrolled ?? false,false);
+      if (code==='policy-cancelled') {
+        // Without the grant the notice cannot be delivered either, so the log has to do.
+        assert.deepEqual(h.store.data.decisions!.outbox,[]); assert.ok(h.logs.includes(`decision: ${code}`));
+        continue;
+      }
       assert.equal(h.store.data.decisions!.outbox.find(o=>o.messageId===messageId)!.code,code);
-      if (code==='policy-cancelled') await h.host.sendRequest('featureSets/update',{effectiveCapabilities:GRANT});
       await (h.server as any).decisionStatuses();
       const notice = h.incoming.find(m=>m.tags.includes('telegram:decision-status'))!;
       assert.ok(notice,code);
@@ -6979,6 +6983,55 @@ test('decision enrollment diagnostics: preserve render, length, capacity and pol
       assert.ok(!JSON.stringify([notice,h.logs]).includes(text));
     } finally { await h.close(); }
   }
+});
+
+test('decision notices: a host without the decisions grant collects none, whatever the messages do', async () => {
+  const h = await harness({config:{decisionRecording:'all'}});
+  try {
+    await h.learn();
+    await h.host.sendRequest('featureSets/update',{effectiveCapabilities:GRANT,enabled:['telegram.messaging']});
+    await h.host.sendRequest('ping',{}); await settle();
+    for (let i=0;i<3;i++) {
+      await decisionSend(h,{record_decision:undefined});
+      const plain = await decisionSend(h,{buttons:undefined,record_decision:undefined});
+      await h.host.sendRequest('tools/call',{name:'set_buttons',arguments:{channelId:DECISION_CHANNEL,messageId:plain,buttons:DECISION_ROWS}});
+    }
+    assert.deepEqual(h.store.data.decisions!.outbox,[]);
+    assert.ok(h.logs.includes('decision: policy-cancelled')); assert.ok(h.logs.includes('decision: enrollment-skipped'));
+  } finally { await h.close(); }
+});
+
+for (const reason of ['closed channel','host refusal'] as const) test(`decision notices: an existing stuck outbox backs off, ends and is written once (${reason})`, async () => {
+  const {DECISION_RETRY} = await import('../src/decisions.js');
+  const dir = mkdtempSync(join(tmpdir(),'telegram-mcpl-outbox-')); const file = join(dir,'state.json');
+  let h = await harness({file,config:{decisionRecording:'all'}});
+  try {
+    await h.learn(); await h.close(false);
+    const state = JSON.parse(readFileSync(file,'utf8'));
+    state.decisions = {records:[],tombstones:[],outbox:Array.from({length:100},(_,i)=>({id:`decision:${DECISION_CHANNEL}:${i+1}:enrollment`,channelId:DECISION_CHANNEL,messageId:i+1,operationId:'enrollment',code:'enrollment-skipped',nextAttempt:0}))};
+    if (reason==='closed channel') state.channels[DECISION_CHANNEL].subscribed = false;
+    writeFileSync(file,JSON.stringify(state));
+    h = await harness({file,grant:false,accept:false,config:{decisionRecording:'all'}});
+    const server = h.server as any;
+    await until(()=>server.initialized,'initialized');
+    clearTimeout(server.tickTimer); server.schedule = () => {}; await server.draining;
+    for (const o of h.store.data.decisions!.outbox) { delete o.attempts; o.nextAttempt = 0; }
+    await h.grant(); await server.registerKnown(); await settle();
+    let saves = 0; const save = h.store.save.bind(h.store); h.store.save = () => { saves++; save(); };
+    const delays: number[] = [];
+    for (let round=1;round<DECISION_RETRY.attempts;round++) {
+      const before = Date.now(); await server.decisionStatuses();
+      const [first] = h.store.data.decisions!.outbox; delays.push(Math.round((first.nextAttempt-before)/1000));
+      await server.decisionStatuses(); assert.equal(first.attempts,round,'not before its time');
+      for (const o of h.store.data.decisions!.outbox) o.nextAttempt = 0;
+    }
+    assert.deepEqual(delays.slice(0,4),[2,4,8,16]); assert.equal(Math.max(...delays),300); assert.equal(delays.at(-1),300);
+    assert.equal(h.store.data.decisions!.outbox.length,100); assert.equal(saves,0,'a failed notice writes nothing');
+    await server.decisionStatuses();
+    assert.deepEqual(h.store.data.decisions!.outbox,[]); assert.equal(saves,1);
+    assert.deepEqual(JSON.parse(readFileSync(file,'utf8')).decisions.outbox,[]);
+    assert.equal(h.incoming.some(m=>m.tags.includes('telegram:decision-status')),reason==='host refusal');
+  } finally { await h.close(false); rmSync(dir,{recursive:true,force:true}); }
 });
 
 test('decision notice: every code is visible with a fixed hint, even without host metadata', async () => {

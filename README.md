@@ -566,6 +566,13 @@ included in the byte budget. Enrollment reserves diagnostic capacity. Repeated
 failures coalesce under pressure; diagnostic pressure never blocks or removes an
 original callback. Tombstones cannot reconstruct question text or labels.
 
+A diagnostic the host does not take (channel closed, grant missing, rejected) is
+repeated after 2 seconds, then at doubling intervals of up to 5 minutes, and given
+up after 20 attempts; stderr then says how many. That takes about an hour, or longer
+when the host does not answer: each attempt then waits 10 seconds, one after another.
+Failed attempts do not write the state file. While the host has not granted `telegram.decisions`,
+enrollment failures are only logged, since no diagnostic could be delivered.
+
 Eviction/expiry does **not** send unsolicited cleanup edits. A visible expired
 control can therefore remain on Telegram. With retained ownership and authority,
 it receives the fixed acknowledgment `Decision restoration unavailable.` and a

@@ -9,7 +9,7 @@ import {
   type ChannelDescriptor, type ChannelsIncomingParams, type ContentBlock,
   type FeatureSetDeclaration, type FeatureSetsUpdateParams, type JsonRpcRequest,
 } from '@animalabs/mcpl-core';
-import { Decisions, DecisionError, DECISION_PREFIX, decisionFailure, decisionKeyboard, decisionSource, preflightDecision, renderDecision, type DecisionRecord, type DecisionCode, type DecisionAdmission } from './decisions.js';
+import { Decisions, DecisionError, DECISION_PREFIX, DECISION_RETRY, decisionFailure, decisionKeyboard, decisionSource, preflightDecision, renderDecision, type DecisionRecord, type DecisionCode, type DecisionAdmission, type DecisionStatus } from './decisions.js';
 import type { InlineKeyboardMarkup } from 'grammy/types';
 import type { MessageEdit } from './message-edit.js';
 import { GrammyError } from 'grammy';
@@ -222,7 +222,7 @@ export class TelegramMcplServer {
     if (config.decisionRecording && config.decisionRecording !== 'off') {
       this.features = { ...this.features, 'telegram.decisions': { description: 'Opt-in shared button decisions with bounded persisted restoration and fixed failure diagnostics', uses: ['tools', 'channels.incoming'] } };
       this.manifest = { ...MANIFEST, featureSets: this.features };
-      this.decisions = new Decisions(store, managedNow, id => { const c = store.data.channels[id]; return !!c && this.chatAllowed(c.chatId, c.kind) && c.topicApproved !== false; },config.messageForwarding === true, code => this.log(`decision: ${code}`));
+      this.decisions = new Decisions(store, managedNow, id => { const c = store.data.channels[id]; return !!c && this.chatAllowed(c.chatId, c.kind) && c.topicApproved !== false; },config.messageForwarding === true, code => this.log(`decision: ${code}`), () => this.active('tools', 'telegram.decisions') && this.active('channels.incoming', 'telegram.decisions'));
       this.tools = TOOLS.map(t => ['send_message', 'reply_message', 'set_buttons'].includes(t.name) ? { ...t, inputSchema: { ...t.inputSchema, properties: { ...t.inputSchema.properties, record_decision: { type: 'boolean' } } } } : t.name === 'edit_message' ? { ...t, description: t.description + ' Decision recording enabled: content edits rebase management; omitted markup on a collapsed managed message restores its original keyboard.' } : t);
     }
     if (config.messageForwarding) {
@@ -1363,6 +1363,7 @@ export class TelegramMcplServer {
   private async decisionStatuses(): Promise<void> {
     if (!this.decisions || this.stopped) return;
     this.decisions.prune();
+    const ended = new Set<DecisionStatus>();
     for (const status of [...this.decisions.outbox]) {
       if (status.nextAttempt > Date.now() || status.afterUpdate !== undefined && this.store.data.pending.some(p => p.update.update_id === status.afterUpdate)) continue;
       try {
@@ -1372,9 +1373,19 @@ export class TelegramMcplServer {
         const result = object(await this.conn!.sendRequest('channels/incoming',{messages:[incoming]},10000));
         check();
         if (!Array.isArray(result.results) || !result.results.some(v => object(v).messageId === status.id && object(v).accepted === true)) throw new Error('status rejected');
-        this.store.data.decisions!.outbox = this.decisions.outbox.filter(v => v !== status); this.store.save();
-      } catch { status.nextAttempt = Date.now() + 2000; this.store.save(); }
+      } catch {
+        if (this.stopped) return;
+        // Kept in memory until something else is saved: the whole state is too much to write for a failed notice.
+        status.attempts = (status.attempts ?? 0) + 1;
+        status.nextAttempt = Date.now() + Math.min(DECISION_RETRY.first * 2 ** (status.attempts - 1), DECISION_RETRY.max);
+        if (status.attempts >= DECISION_RETRY.attempts) ended.add(status);
+        continue;
+      }
+      this.store.data.decisions!.outbox = this.decisions.outbox.filter(v => v !== status); this.store.save();
     }
+    if (!ended.size) return;
+    this.store.data.decisions!.outbox = this.decisions.outbox.filter(v => !ended.has(v)); this.store.save();
+    this.log(`decision: gave up on ${ended.size} undeliverable notice(s)`);
   }
   private async decisionAgentEdit(id: string, messageId: number, content: MessageEdit, check: () => void, flag?: unknown, fromButtons = false): Promise<unknown> {
     const c = this.store.data.channels[id];
